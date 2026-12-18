@@ -13,7 +13,7 @@ function devApi(): Plugin {
         const failing: typeof fetch = async () => {
           throw new Error('provider down (test)');
         };
-        const out = await handleSearch(url, process.env.AIRSHED_FAIL_SEARCH ? failing : fetch);
+        const out = await handleSearch(url, process.env.AIRSHED_FAIL_SEARCH ? failing : fetch, {ARCGIS_API_KEY: process.env.ARCGIS_API_KEY});
         res.statusCode = out.status;
         out.headers.forEach((v: string, k: string) => res.setHeader(k, v));
         res.end(await out.text());

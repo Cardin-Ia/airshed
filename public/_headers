@@ -1,7 +1,7 @@
 # Cloudflare Pages response headers. The page talks only to the origins listed in connect-src;
 # anything else, injected script included, is refused.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tiles.openfreemap.org https://s3.amazonaws.com; font-src 'self' data:; connect-src 'self' data: blob: https://services.arcgis.com https://services1.arcgis.com https://services3.arcgis.com https://api.open-meteo.com https://air-quality-api.open-meteo.com https://api.weather.gov https://raw.githubusercontent.com https://photon.komoot.io https://tiles.openfreemap.org https://s3.amazonaws.com; worker-src 'self' blob:; child-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tiles.openfreemap.org https://s3.amazonaws.com; font-src 'self' data:; connect-src 'self' data: blob: https://services.arcgis.com https://services1.arcgis.com https://services3.arcgis.com https://api.open-meteo.com https://air-quality-api.open-meteo.com https://api.weather.gov https://raw.githubusercontent.com https://tiles.openfreemap.org https://s3.amazonaws.com; worker-src 'self' blob:; child-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY

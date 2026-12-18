@@ -9,7 +9,7 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {HStack} from '@astryxdesign/core/Layout';
 import {LocateFixed, Pause as PauseIcon, Play as PlayIcon} from 'lucide-react';
 import type {Alert} from '../lib/sources';
-import {findPlaces, type Hit, type Outcome} from '../lib/places';
+import {findPlaces, placeHit, type Hit, type Outcome} from '../lib/places';
 import {Typeahead} from '@astryxdesign/core/Typeahead';
 import type {SearchableItem, SearchSource} from '@astryxdesign/core/Typeahead';
 import {fmt} from '../lib/useLive';
@@ -37,7 +37,7 @@ export function Search({bias, onPick, onLocate}: {bias: () => {lng: number; lat:
     if (o.state === 'results') {
       setStatus(
         o.degraded
-          ? {type: 'warning', message: 'Landmark, road and building search is down right now. Showing towns and ZIP codes; coordinates also work.'}
+          ? {type: 'warning', message: 'Landmark, road and building search is down right now. Showing towns, ZIP codes and exact addresses; coordinates also work.'}
           : undefined,
       );
       return;
@@ -79,12 +79,15 @@ export function Search({bias, onPick, onLocate}: {bias: () => {lng: number; lat:
     [],
   );
 
-  const pick = (item: Item | null) => {
+  const pick = async (item: Item | null) => {
     setValue(item);
     if (!item?.auxiliaryData) return;
     lastPick.current = Date.now();
     setStatus(undefined);
-    onPick(item.auxiliaryData);
+    // a suggestion is placed only when picked: one geocode per choice, not per keystroke
+    const placed = await placeHit(item.auxiliaryData);
+    if (placed.ok) onPick(placed.hit);
+    else setStatus({type: 'error', message: placed.message});
   };
 
   // Enter on text with no highlighted suggestion: search now and take the best result
@@ -93,7 +96,7 @@ export function Search({bias, onPick, onLocate}: {bias: () => {lng: number; lat:
     if (q.length < 2) return;
     const o = await findPlaces(q, biasRef.current());
     explain(o, q);
-    if (o.state === 'results') pick(toItem(o.hits[0]));
+    if (o.state === 'results') void pick(toItem(o.hits[0]));
   };
 
   return (
@@ -105,7 +108,7 @@ export function Search({bias, onPick, onLocate}: {bias: () => {lng: number; lat:
         startIcon="search"
         searchSource={source}
         value={value}
-        onChange={pick}
+        onChange={(item) => void pick(item)}
         onChangeQuery={(q) => {
           query.current = q;
           if (!q) setStatus(undefined);
@@ -140,15 +143,15 @@ export function Search({bias, onPick, onLocate}: {bias: () => {lng: number; lat:
 /** Three designs, each button a small picture of what it switches to. */
 export function DesignSwitch({value, onChange}: {value: DesignId; onChange: (d: DesignId, from: {x: number; y: number}) => void}) {
   return (
-    <fieldset className="designs">
-      <legend className="designs__legend">Design</legend>
+    <fieldset className="designs" role="radiogroup" aria-labelledby="theme-h">
       {DESIGNS.map((d) => (
         <button
           key={d.id}
           type="button"
           className="design"
           data-design={d.id}
-          aria-pressed={value === d.id}
+          role="radio"
+          aria-checked={value === d.id}
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
             onChange(d.id, {x: r.left + r.width / 2, y: r.top + r.height / 2});
@@ -220,35 +223,54 @@ export function TimeBar({
 /** One control for the three designs: a menu on desktop, a sheet on phones. */
 export function Appearance({value, onChange}: {value: DesignId; onChange: (d: DesignId, from: {x: number; y: number}) => void}) {
   const [isOpen, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const current = DESIGNS.find((d) => d.id === value)!;
+  // however it closes (a choice, Done, Escape, a tap outside), focus goes back to the Theme button
+  const close = () => {
+    setOpen(false);
+    window.setTimeout(() => trigger.current?.focus(), 0);
+  };
   return (
     <Popover
       presentation="adaptive"
       placement="below"
       alignment="end"
-      label="Appearance"
+      label="Theme"
+      className="themesheet"
       isOpen={isOpen}
-      onOpenChange={setOpen}
+      onOpenChange={(o) => (o ? setOpen(true) : close())}
       content={
-        <section className="appearance">
-          <Text type="label" weight="medium">
-            Appearance
-          </Text>
+        <section className="appearance" aria-labelledby="theme-h">
+          <h2 id="theme-h" className="appearance__h">
+            Theme
+          </h2>
           <DesignSwitch
             value={value}
             onChange={(d, from) => {
-              setOpen(false);
+              close();
               onChange(d, from);
             }}
           />
+          <button type="button" className="appearance__done" onClick={close}>
+            Done
+          </button>
         </section>
       }>
-      <button type="button" className="chipbtn" data-design={value} aria-haspopup="dialog" aria-expanded={isOpen}>
+      <button
+        ref={trigger}
+        type="button"
+        className="chipbtn chipbtn--theme"
+        data-design={value}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        aria-label={`Theme: ${current.label}`}>
         <span className="chipbtn__swatch design__preview" aria-hidden="true">
           <span className="design__land" />
           <span className="design__blob" />
         </span>
-        <span className="chipbtn__label">{current.label}</span>
+        <span className="chipbtn__label" aria-hidden="true">
+          {current.label}
+        </span>
       </button>
     </Popover>
   );

@@ -2,21 +2,21 @@
 // development). No DOM here: only fetch.
 //
 // Providers, and why:
-// - Photon (komoot, OpenStreetMap) for search-as-you-type: buildings, landmarks, roads, cities, ZIPs.
-//   Built for autocomplete, keyless, fair-use. Two queries run together: one biased to where the map
-//   is looking (streets nearby rank first), one statewide (so "Los Angeles" finds the city, not
-//   Los Angeles Street in Fresno). Results are merged.
-// - US Census Bureau geocoder for exact street addresses, which OpenStreetMap often lacks in the US.
-//   Keyless, public domain, but it sends no CORS header, so it can only be called from a server.
-// Public Nominatim is not used: its policy forbids autocomplete.
-
-import {inCalifornia, mergeHits, norm, photon, photonQueries, type Hit, type SearchResult} from './searchShared.ts';
+// - Esri ArcGIS World Geocoding Service for search-as-you-type: buildings, landmarks, airports,
+//   addresses, roads, cities, ZIPs. Its suggest operation is built for autocomplete; a suggestion is
+//   placed (findAddressCandidates with its magicKey) only when the visitor picks it. The API key,
+//   when set (ARCGIS_API_KEY, a Cloudflare Pages secret), is added here and never reaches the browser.
+//   Results are not cached or stored.
+// - Fallback when Esri fails: the US Census Bureau geocoder for exact street addresses, and the built-in
+//   Census gazetteer of California's towns and ZIPs. Coordinates are parsed in the browser.
+// Photon was used before; its public server stopped answering (from Cloudflare, then from browsers),
+// and public Nominatim forbids autocomplete.
+import {CA_BBOX, inCalifornia, norm, type Hit, type SearchResult} from './searchShared.ts';
 import {places as gazPlaces, zips as gazZips} from './gazetteer.ts';
 
 export {inCalifornia};
 export type {Hit, SearchResult};
 const UA = 'Airshed/1.0 (+https://airshed.pages.dev)';
-const SERVER_HEADERS = {'User-Agent': UA, Accept: 'application/json'};
 const TIMEOUT = 4500;
 
 async function census(address: string, f: typeof fetch): Promise<Hit | null> {
@@ -72,70 +72,128 @@ function addressLookup(q: string, near: string, f: typeof fetch): Promise<Hit | 
   return looksLikeAddress ? census(hasPlace ? q : `${q}, ${near || 'Fresno'}, CA`, f) : Promise.resolve(null);
 }
 
-/**
- * The browser runs Photon itself (Photon allows it, and refuses many requests from Cloudflare's shared
- * servers), so the server only does what a browser cannot: the Census address lookup (no CORS) and
- * the built-in towns and ZIPs, returned as a fallback for when Photon is down.
- */
-export async function serverParts(rawQ: string, near: string, f: typeof fetch = fetch): Promise<SearchResult> {
-  const q = rawQ.trim().slice(0, 120);
-  const exact = await addressLookup(q, near, f).catch(() => null);
-  const ok = exact && inCalifornia(exact.lng, exact.lat) ? [exact] : [];
-  return {status: 'ok', results: ok, outside: [], fallback: localPlaces(q)};
+const ESRI = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer';
+export type SearchEnv = {ARCGIS_API_KEY?: string};
+class ProviderDown extends Error {}
+
+async function esri(op: 'suggest' | 'findAddressCandidates', params: Record<string, string>, f: typeof fetch, key?: string) {
+  const u = new URL(`${ESRI}/${op}`);
+  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+  u.searchParams.set('f', 'json');
+  if (key) u.searchParams.set('token', key);
+  let r: Response;
+  try {
+    r = await f(u, {headers: {'User-Agent': UA}, signal: AbortSignal.timeout(TIMEOUT)});
+  } catch (e) {
+    throw new ProviderDown(`esri ${(e as Error).name}`);
+  }
+  if (!r.ok) throw new ProviderDown(`esri ${r.status}`);
+  const j = (await r.json()) as {error?: {code: number; message: string}} & Record<string, unknown>;
+  if (j.error) throw new ProviderDown(`esri ${j.error.code} ${j.error.message}`);
+  return j;
 }
 
-/** One search: statewide and local Photon queries merged, plus Census for street addresses. */
-export async function searchPlaces(
-  rawQ: string,
-  opts: {lat: number; lon: number; near: string},
-  f: typeof fetch = fetch,
-): Promise<SearchResult> {
+/** A label for a suggestion before it is placed; picking it gives the exact kind. */
+function guessKind(name: string, rest: string[]): Hit['kind'] {
+  if (/^\d{5}$/.test(name)) return 'zip';
+  if (/^\d+[a-z]?\s/i.test(name)) return 'address';
+  if (/\b(ave|avenue|st|street|rd|road|blvd|boulevard|way|dr|drive|hwy|highway|fwy|freeway|ln|lane|pkwy|parkway|ct|pl)\.?$/i.test(name)) return 'street';
+  if (/ county$/i.test(name)) return 'county';
+  if (rest.length <= 1) return 'city'; // "Los Angeles, CA, USA"
+  return 'poi';
+}
+
+async function suggest(q: string, bias: {lat: number; lon: number}, f: typeof fetch, key: string | undefined, inState: boolean): Promise<Hit[]> {
+  const j = (await esri(
+    'suggest',
+    {
+      text: q,
+      maxSuggestions: '6',
+      location: `${bias.lon},${bias.lat}`,
+      ...(inState ? {searchExtent: CA_BBOX.join(','), countryCode: 'USA'} : {}),
+    },
+    f,
+    key,
+  )) as {suggestions?: {text: string; magicKey: string; isCollection: boolean}[]};
+  return (j.suggestions ?? [])
+    .filter((s) => !s.isCollection)
+    .map((s) => {
+      const parts = s.text.split(', ').filter((p) => p !== 'USA');
+      const [name, ...rest] = parts;
+      return {id: `esri:${s.magicKey}`, name, detail: rest.join(', '), lng: NaN, lat: NaN, kind: guessKind(name, rest), zoom: 14, source: 'esri' as const, ref: s.magicKey};
+    });
+}
+
+const ZOOM: Record<string, [Hit['kind'], number]> = {
+  POI: ['poi', 15], PointAddress: ['address', 17], StreetAddress: ['address', 17], StreetInt: ['street', 16], StreetName: ['street', 15],
+  Locality: ['city', 12], Postal: ['zip', 13], PostalExt: ['zip', 14], Subregion: ['county', 9], Region: ['region', 7],
+};
+
+/** Place a picked suggestion. */
+export async function resolve(ref: string, text: string, f: typeof fetch = fetch, key?: string): Promise<Hit | null> {
+  const j = (await esri('findAddressCandidates', {SingleLine: text, magicKey: ref, maxLocations: '1', outFields: 'Addr_type,PlaceName,Place_addr,City,Region'}, f, key)) as {
+    candidates?: {address: string; location: {x: number; y: number}; attributes: Record<string, string>}[];
+  };
+  const c = j.candidates?.[0];
+  if (!c) return null;
+  const [kind, zoom] = ZOOM[c.attributes.Addr_type] ?? ['poi', 15];
+  const [name, ...rest] = c.address.split(', ');
+  return {id: `esri:${ref}`, name: c.attributes.PlaceName || name, detail: (c.attributes.Place_addr || rest.join(', ')).replace(/, USA$/, ''), lng: c.location.x, lat: c.location.y, kind, zoom, source: 'esri'};
+}
+
+/** Census addresses and built-in towns and ZIPs: what still works while the geocoder is down. */
+async function fallback(q: string, near: string, f: typeof fetch): Promise<SearchResult> {
+  const exact = await addressLookup(q, near, f).catch(() => null);
+  const hits = [...(exact && inCalifornia(exact.lng, exact.lat) ? [exact] : []), ...localPlaces(q)].slice(0, 6);
+  return hits.length ? {status: 'ok', results: hits, outside: [], degraded: true} : {status: 'unavailable', results: [], outside: []};
+}
+
+/** One search: California suggestions; if none, one look outside to tell "outside" from "no match". */
+export async function searchPlaces(rawQ: string, opts: {lat: number; lon: number; near: string}, f: typeof fetch = fetch, key?: string): Promise<SearchResult> {
   const q = rawQ.trim().slice(0, 120);
-  const [local, wide] = photonQueries(opts);
-  const [lr, wr, addr] = await Promise.allSettled([photon(q, local, f, SERVER_HEADERS), photon(q, wide, f, SERVER_HEADERS), addressLookup(q, opts.near, f)]);
-  const [localR, wideR] = [lr, wr];
-  const localHits = localR.status === 'fulfilled' ? localR.value : [];
-  const wideHits = wideR.status === 'fulfilled' ? wideR.value : [];
-  const photonDown = localR.status === 'rejected' && wideR.status === 'rejected';
-
-  const exact = addr.status === 'fulfilled' && addr.value && inCalifornia(addr.value.lng, addr.value.lat) ? addr.value : null;
-  const results = mergeHits(q, localHits, wideHits, exact);
-
-  if (photonDown) {
-    // fall back to the built-in towns and ZIPs; say so, so the visitor knows landmarks and roads are offline
-    const fallback = [...(exact ? [exact] : []), ...localPlaces(q)];
-    return fallback.length ? {status: 'ok', results: fallback.slice(0, 6), outside: [], degraded: true} : {status: 'unavailable', results: [], outside: []};
+  let results: Hit[];
+  try {
+    results = await suggest(q, opts, f, key, true);
+  } catch (e) {
+    if (e instanceof ProviderDown) return fallback(q, opts.near, f);
+    throw e;
   }
-
-  // nothing in California: look once without the box, to tell "outside California" from "no match"
-  let outside: Hit[] = [];
-  if (!results.length && !photonDown) {
-    try {
-      outside = (await photon(q, {limit: '3'}, f, SERVER_HEADERS)).filter((h) => !inCalifornia(h.lng, h.lat));
-    } catch {
-      /* keep "no match" */
-    }
-  }
-  return {status: 'ok', results, outside};
+  if (results.length) return {status: 'ok', results, outside: []};
+  // no match in California: ask once without the state limit (and without coordinates: a label is enough)
+  const outside = await suggest(q, opts, f, key, false).catch(() => []);
+  return {status: 'ok', results: [], outside: outside.slice(0, 3)};
 }
 
 /** The request handler shared by the Pages Function and the dev server. */
-export async function handleSearch(url: URL, f: typeof fetch = fetch): Promise<Response> {
+export async function handleSearch(url: URL, f: typeof fetch = fetch, env: SearchEnv = {}): Promise<Response> {
+  // geocoder answers are passed through, never cached or stored
+  const headers = {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'};
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers});
+  const key = env.ARCGIS_API_KEY || undefined;
+  const ref = url.searchParams.get('ref');
   const q = (url.searchParams.get('q') ?? '').trim();
+  if (ref) {
+    if (!/^[A-Za-z0-9+/=_-]{8,400}$/.test(ref) || q.length < 1 || q.length > 200) return json({status: 'invalid'}, 400);
+    try {
+      const hit = await resolve(ref, q, f, key);
+      if (!hit) return json({status: 'nomatch'});
+      return json(inCalifornia(hit.lng, hit.lat) ? {status: 'ok', hit} : {status: 'outside', hit});
+    } catch {
+      return json({status: 'unavailable'}, 502);
+    }
+  }
   const lat = Number(url.searchParams.get('lat'));
   const lon = Number(url.searchParams.get('lon'));
   const near = (url.searchParams.get('near') ?? '').replace(/[^\p{L} .'-]/gu, '').slice(0, 60);
-  const headers = {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=600'};
-  if (q.length < 2 || q.length > 120) return new Response(JSON.stringify({status: 'ok', results: [], outside: []}), {headers});
+  if (q.length < 2 || q.length > 120) return json({status: 'ok', results: [], outside: []});
   const bias = {
     lat: Number.isFinite(lat) && lat >= 30 && lat <= 44 ? Math.round(lat * 100) / 100 : 36.75,
     lon: Number.isFinite(lon) && lon >= -127 && lon <= -112 ? Math.round(lon * 100) / 100 : -119.78,
     near,
   };
   try {
-    const body = url.searchParams.get('photon') === '0' ? await serverParts(q, near, f) : await searchPlaces(q, bias, f);
-    return new Response(JSON.stringify(body), {headers: body.status === 'ok' ? headers : {...headers, 'Cache-Control': 'no-store'}});
+    return json(await searchPlaces(q, bias, f, key));
   } catch {
-    return new Response(JSON.stringify({status: 'unavailable', results: [], outside: []}), {headers: {...headers, 'Cache-Control': 'no-store'}});
+    return json({status: 'unavailable', results: [], outside: []});
   }
 }

@@ -2124,3 +2124,39 @@ html {
   display: inline-block;
   padding-block: 0.3125rem;
 }
+
+/* ---- Theme control ------------------------------------------------------------------------ */
+.appearance__h {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.appearance__done {
+  display: none;
+}
+@media (max-width: 40rem) {
+  /* phones get the sheet with a visible way out */
+  .appearance__done {
+    display: block;
+    inline-size: 100%;
+    min-block-size: 2.75rem;
+    margin-block-start: var(--spacing-3);
+    border: 1px solid var(--color-border-emphasized);
+    border-radius: var(--radius-md, 0.625rem);
+    background: var(--color-background-muted);
+    color: var(--color-text-primary);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .appearance__done:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+/* the theme sheet is a compact strip at the bottom, not a full-height page */
+.themesheet {
+  block-size: auto !important;
+  min-block-size: 0 !important;
+  max-block-size: 70svh;
+}
