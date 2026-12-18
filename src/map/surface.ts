@@ -1,5 +1,6 @@
 import {aqiRgb} from '../lib/aqi';
-import {DATA_BBOX, idw, type Sample} from '../lib/geo';
+import {idw, type Sample} from '../lib/geo';
+import type {BBox} from '../lib/regions';
 
 const W = 360;
 const H = 280;
@@ -8,11 +9,11 @@ const mercY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) /
 const latFromMerc = (y: number) => (360 / Math.PI) * Math.atan(Math.exp(y)) - 90;
 
 /** Corner coordinates for the MapLibre image source: TL, TR, BR, BL. */
-export const SURFACE_CORNERS: [[number, number], [number, number], [number, number], [number, number]] = [
-  [DATA_BBOX.west, DATA_BBOX.north],
-  [DATA_BBOX.east, DATA_BBOX.north],
-  [DATA_BBOX.east, DATA_BBOX.south],
-  [DATA_BBOX.west, DATA_BBOX.south],
+export const cornersOf = (b: BBox): [[number, number], [number, number], [number, number], [number, number]] => [
+  [b.west, b.north],
+  [b.east, b.north],
+  [b.east, b.south],
+  [b.west, b.south],
 ];
 
 let canvas: HTMLCanvasElement | null = null;
@@ -21,7 +22,7 @@ let canvas: HTMLCanvasElement | null = null;
  * Paints the between-monitor estimate as an image, rows spaced in Web Mercator so it
  * sits exactly under the map, clipped to the county outline.
  */
-export function paintSurface(samples: Sample[], county: GeoJSON.Geometry | null): string {
+export function paintSurface(samples: Sample[], county: GeoJSON.Geometry | null, DATA_BBOX: BBox): string {
   canvas ??= document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;

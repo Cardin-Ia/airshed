@@ -41,6 +41,22 @@ These distances follow EPA's monitor siting scales (40 CFR Part 58, Appendix D):
 
 **Times.** "Observed" is the monitor hour. "Checked" is when the page last fetched the feed.
 
+### Coverage: monitors everywhere, detail in two regions
+
+Two kinds of coverage are kept apart (`src/lib/regions.ts`):
+
+| Region | Live monitors | Detailed layers |
+|---|---|---|
+| All of California | Yes: every AirNow monitor, last 4 hours only | No |
+| Fresno and the Central Valley | Yes | Full: 26 h history and replay, estimate surface, official contours, wind, census tracts (Fresno County) |
+| Los Angeles and the Inland Empire | Yes | Pilot: the same layers; tracts for LA, Orange, Riverside, San Bernardino and Ventura counties |
+| San Francisco Bay Area, Sacramento, San Diego | Yes | Not yet: monitors only |
+
+LA was picked as the pilot because it had the most reporting monitors of the candidates (43 of 67 in the last 3 hours, against 34 of 58 in the Bay Area).
+Detailed layers load only for the detailed region in view and past zoom 6.6; tracts load in chunks of about 300 by the map's bounds (LA from zoom 9), so the statewide view and phones never pull a whole metro. A region without detail shows monitors and nothing between them: an empty map is never shown as clean air. Weather alerts follow the selected place's region or county. The valley inversion story shows only while Fresno is in view.
+
+Static files: `node scripts/fetch-static.mjs` (Fresno city limits, statewide towns) and `node scripts/fetch-regions.mjs` (county outlines, tract chunks).
+
 ## Run it
 
 ```sh

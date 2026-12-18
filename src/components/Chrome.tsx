@@ -4,6 +4,8 @@ import {IconButton} from '@astryxdesign/core/IconButton';
 import {Icon} from '@astryxdesign/core/Icon';
 import {Button} from '@astryxdesign/core/Button';
 import {Slider} from '@astryxdesign/core/Slider';
+import {DropdownMenu, DropdownMenuRadioGroup, DropdownMenuRadioItem} from '@astryxdesign/core/DropdownMenu';
+import {REGIONS} from '../lib/regions';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {HStack} from '@astryxdesign/core/Layout';
 import {LocateFixed, Pause as PauseIcon, Play as PlayIcon} from 'lucide-react';
@@ -266,7 +268,7 @@ export function Appearance({value, onChange}: {value: DesignId; onChange: (d: De
 }
 
 /** The active NWS alert as one compact chip; the full text, severity and times open from it. */
-export function AlertChip({alerts}: {alerts: Alert[]}) {
+export function AlertChip({alerts, where}: {alerts: Alert[]; where: string}) {
   const [isOpen, setOpen] = useState(false);
   if (!alerts.length) return null;
   const a = alerts[0];
@@ -276,7 +278,7 @@ export function AlertChip({alerts}: {alerts: Alert[]}) {
       presentation="adaptive"
       placement="below"
       alignment="start"
-      label="Weather alerts for Fresno County"
+      label={`Weather alerts for ${where}`}
       isOpen={isOpen}
       onOpenChange={setOpen}
       width={420}
@@ -306,5 +308,32 @@ export function AlertChip({alerts}: {alerts: Alert[]}) {
         </span>
       </button>
     </Popover>
+  );
+}
+
+/** Jump to a region. Each row says how much the map can show there: detailed layers or monitors only. */
+export function RegionMenu({value, onChange}: {value: string; onChange: (id: string) => void}) {
+  const current = REGIONS.find((r) => r.id === value);
+  return (
+    <DropdownMenu
+      menuWidth={300}
+      alignment="start"
+      renderTrigger={(props) => (
+        <button type="button" {...props} className="chipbtn chipbtn--region" aria-label={`Region: ${current?.short ?? 'California'}. Change region`}>
+          {current?.short ?? 'California'}
+        </button>
+      )}>
+      <DropdownMenuRadioGroup value={value} onChange={onChange} label="Region">
+        <DropdownMenuRadioItem value="ca" label="All of California" description="Current readings from every monitor" />
+        {REGIONS.map((r) => (
+          <DropdownMenuRadioItem
+            key={r.id}
+            value={r.id}
+            label={r.name}
+            description={r.detail === 'full' ? 'Detailed: history, estimate surface, wind, neighborhoods' : r.detail === 'pilot' ? 'Detailed pilot: history, estimate surface, wind, neighborhoods' : 'Live monitors only'}
+          />
+        ))}
+      </DropdownMenuRadioGroup>
+    </DropdownMenu>
   );
 }

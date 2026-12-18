@@ -45,10 +45,10 @@ function Band({id, title, lead, children}: {id: string; title: string; lead: Rea
 type Row = {site: Site; now: number | null; obsT: number | null; isStale: boolean; peak: number | null; series: (number | null)[]; pm25: number | null; ozone: number | null};
 
 /** Every county monitor ranked, each bar growing to its reading as the list arrives. */
-export function MonitorsBand({monitors, inCounty, onPick}: {monitors: Monitors | null; inCounty: (s: Site) => boolean; onPick: (s: Site) => void}) {
+export function MonitorsBand({monitors, inArea, areaName, onPick}: {monitors: Monitors | null; inArea: (s: Site) => boolean; areaName: string; onPick: (s: Site) => void}) {
   const still = useReducedMotion();
   const rows: Row[] = (monitors?.sites ?? [])
-    .filter(inCounty)
+    .filter(inArea)
     .map((site) => {
       const series = monitors!.hours.map((h) => site.readings.get(h)?.aqi ?? null);
       const lastT = [...monitors!.hours].reverse().find((h) => site.readings.get(h)?.aqi != null);
@@ -72,12 +72,12 @@ export function MonitorsBand({monitors, inCounty, onPick}: {monitors: Monitors |
   return (
     <Band
       id="monitors"
-      title="Every monitor in the county, ranked right now"
+      title={`Every monitor in ${areaName}, ranked right now`}
       lead={
         worst?.now != null ? (
           <>
             Measured at the monitors. {worst.site.name} reads {Math.round(worst.now)}, {category(worst.now)?.name.toLowerCase()}. Each bar is the latest hour;
-            the thin mark is its peak in the last 26 hours. Pick a monitor to fly to it.
+            the thin mark is its peak over the hours on record ({monitors!.hours.length} here). Pick a monitor to fly to it.
           </>
         ) : (
           'Readings arrive hourly from the air district, the state and federal agencies.'
@@ -119,7 +119,7 @@ export function MonitorsBand({monitors, inCounty, onPick}: {monitors: Monitors |
                   {r.now == null || r.isStale ? '–' : Math.round(r.now)}
                 </span>
                 <span className="board__spark">
-                  <Sparkline values={r.series} label={`${r.site.name}, last 26 hours, peak ${r.peak ?? 'unknown'}`} />
+                  <Sparkline values={r.series} label={`${r.site.name}, hours on record, peak ${r.peak ?? 'unknown'}`} />
                 </span>
                 <span className="board__detail">
                   {r.isStale
@@ -255,7 +255,9 @@ export function OverlapBand({
   setCause,
   hotspots,
   onShow,
+  emptyNote,
 }: {
+  emptyNote: string | null;
   cause: CauseId;
   setCause: (c: CauseId) => void;
   hotspots: Hotspot[];
@@ -278,6 +280,11 @@ export function OverlapBand({
           <Button key={c.id} label={c.label} size="sm" variant={c.id === cause ? 'primary' : 'secondary'} onClick={() => setCause(c.id)} />
         ))}
       </HStack>
+      {emptyNote && (
+        <Text type="supporting" color="secondary" display="block">
+          {emptyNote}
+        </Text>
+      )}
       <ol className="hot">
         {hotspots.map((h, i) => (
           <motion.li
@@ -347,7 +354,7 @@ export function SourcesBand({sources}: {sources: (SourceStatus & {what: string; 
 }
 
 /** The next four days from the model, one column a day: the peak set large, the hours as bars. */
-export function ForecastBand({fresno, measured}: {fresno: Live<PointData>; measured: number | null}) {
+export function ForecastBand({fresno, measured, placeName}: {fresno: Live<PointData>; measured: number | null; placeName: string}) {
   const still = useReducedMotion();
   const A = fresno.data?.air;
   if (!A) return null;
@@ -374,7 +381,7 @@ export function ForecastBand({fresno, measured}: {fresno: Live<PointData>; measu
       title="Will it clear? The next four days"
       lead={
         <>
-          Modeled, not measured: the regional air-quality model's outlook for Fresno.{' '}
+          Modeled, not measured: the regional air-quality model's outlook for {placeName}.{' '}
           {gap != null && Math.abs(gap) >= 10
             ? `Right now it reads ${Math.round(modelNow)} while the monitors measure ${Math.round(measured!)}, so read it for the trend, not the exact number.`
             : 'Right now it agrees closely with the monitors.'}

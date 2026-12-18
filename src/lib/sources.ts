@@ -1,11 +1,12 @@
 // Every live source the site reads. All are public, keyless and answer browsers directly (CORS),
 // so the page needs no server of its own: each visitor's browser pulls the data itself.
-import {DATA_BBOX, type LngLat} from './geo';
+import type {LngLat} from './geo';
 import type {Pollutant} from './aqi';
+import {bboxParam, type BBox} from './regions';
 
 const ESRI_EPA = 'https://services.arcgis.com/cJ9YHowT8TU7DUyn/ArcGIS/rest/services';
-const bboxParam = `${DATA_BBOX.west},${DATA_BBOX.south},${DATA_BBOX.east},${DATA_BBOX.north}`;
-const envelope = `geometry=${bboxParam}&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects`;
+const envelope = (b: BBox) => `geometry=${bboxParam(b)}&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects`;
+const CA = {west: -124.5, south: 32.4, east: -114.1, north: 42.1};
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const r = await fetch(url, {signal});
@@ -35,7 +36,8 @@ export type Site = {
   lat: number;
   readings: Map<number, Reading>;
 };
-export type Monitors = {sites: Site[]; hours: number[]};
+/** `region` is the detailed region the history belongs to, or 'overview' for the statewide current-only feed. */
+export type Monitors = {sites: Site[]; hours: number[]; region: string};
 
 type AirNowRow = {
   AQSID: string;
@@ -63,11 +65,36 @@ function parseLocal(s: string): number {
 }
 const num = (v: number | null | undefined) => (v == null || !Number.isFinite(v) || v < 0 ? null : v);
 
-export async function fetchMonitors(signal?: AbortSignal): Promise<Monitors> {
-  const fields =
-    'AQSID,SiteName,DataSource,Latitude,Longitude,LocalTimeString,OZONEPM_AQI,PM25,PM25_AQI,OZONE,OZONE_AQI,PM10,PM10_AQI';
-  const url = `${ESRI_EPA}/Air_Now_Monitor_Data_Public/FeatureServer/0/query?where=1%3D1&${envelope}&outFields=${fields}&returnGeometry=false&resultRecordCount=4000&f=json`;
-  const j = await getJson<{features: {attributes: AirNowRow}[]}>(url, signal);
+const MONITOR_FIELDS = 'AQSID,SiteName,DataSource,Latitude,Longitude,LocalTimeString,OZONEPM_AQI,PM25,PM25_AQI,OZONE,OZONE_AQI,PM10,PM10_AQI';
+
+/** A detailed region: every monitor in its box with its full history, about 26 hours. */
+export async function fetchMonitors(region: string, box: BBox, signal?: AbortSignal): Promise<Monitors> {
+  const url = `${ESRI_EPA}/Air_Now_Monitor_Data_Public/FeatureServer/0/query?where=1%3D1&${envelope(box)}&outFields=${MONITOR_FIELDS}&returnGeometry=false&resultRecordCount=6000&f=json`;
+  return toMonitors(region, await getJson<{features: {attributes: AirNowRow}[]}>(url, signal));
+}
+
+/**
+ * The statewide overview: every California monitor, only the last four hours, which is all the
+ * freshness rule can use. About 1,600 rows instead of 10,000, so a phone gets the whole state cheaply.
+ */
+export async function fetchOverview(signal?: AbortSignal): Promise<Monitors> {
+  const base = `${ESRI_EPA}/Air_Now_Monitor_Data_Public/FeatureServer/0/query`;
+  const newest = await getJson<{features: {attributes: {t: number}}[]}>(
+    `${base}?where=StateName%3D%27CA%27&outStatistics=${encodeURIComponent('[{"statisticType":"max","onStatisticField":"ValidTime","outStatisticFieldName":"t"}]')}&f=json`,
+    signal,
+  );
+  const t = newest.features[0]?.attributes.t;
+  if (!t) throw new Error('AirNow returned no California readings');
+  const since = new Date(t - 3 * 3600e3).toISOString().slice(0, 19).replace('T', ' ');
+  const where = encodeURIComponent(`StateName='CA' AND ValidTime >= TIMESTAMP '${since}'`);
+  const j = await getJson<{features: {attributes: AirNowRow}[]}>(
+    `${base}?where=${where}&outFields=${MONITOR_FIELDS}&returnGeometry=false&resultRecordCount=4000&f=json`,
+    signal,
+  );
+  return toMonitors('overview', j);
+}
+
+function toMonitors(region: string, j: {features: {attributes: AirNowRow}[]}): Monitors {
   const sites = new Map<string, Site>();
   const hours = new Set<number>();
   for (const {attributes: a} of j.features) {
@@ -107,7 +134,17 @@ export async function fetchMonitors(signal?: AbortSignal): Promise<Monitors> {
   }
   // keep only sites that reported anything at all
   const list = [...sites.values()].filter((s) => [...s.readings.values()].some((r) => r.aqi != null));
-  return {sites: list, hours: [...hours].sort((a, b) => a - b)};
+  return {sites: list, hours: [...hours].sort((a, b) => a - b), region};
+}
+
+/** The overview plus a detailed region's history. Detailed sites win; overview fills the rest of the state. */
+export function mergeMonitors(overview: Monitors | null, detail: Monitors | null): Monitors | null {
+  if (!overview) return detail;
+  if (!detail) return overview;
+  const byId = new Map(overview.sites.map((s) => [s.id, s]));
+  for (const s of detail.sites) byId.set(s.id, s);
+  const hours = [...new Set([...detail.hours, ...overview.hours])].sort((a, b) => a - b);
+  return {sites: [...byId.values()], hours, region: detail.region};
 }
 
 export function readingValue(r: Reading | undefined, p: Pollutant): number | null {
@@ -130,20 +167,20 @@ export function readingAt(site: Site, hour: number): Reading | undefined {
 // ---------------------------------------------------------------------------
 // AirNow official AQI contours (combined PM2.5 and ozone), the surface AirNow itself draws.
 
-export async function fetchContours(signal?: AbortSignal): Promise<GeoJSON.FeatureCollection> {
-  const url = `${ESRI_EPA}/AirNowLatestContoursCombined/FeatureServer/0/query?where=1%3D1&${envelope}&outFields=gridcode,Timestamp&outSR=4326&geometryPrecision=4&maxAllowableOffset=0.004&f=geojson`;
+export async function fetchContours(box: BBox, signal?: AbortSignal): Promise<GeoJSON.FeatureCollection> {
+  const url = `${ESRI_EPA}/AirNowLatestContoursCombined/FeatureServer/0/query?where=1%3D1&${envelope(box)}&outFields=gridcode,Timestamp&outSR=4326&geometryPrecision=4&maxAllowableOffset=0.004&f=geojson`;
   return getJson<GeoJSON.FeatureCollection>(url, signal);
 }
 
 // ---------------------------------------------------------------------------
 // Open-Meteo: wind on a grid over the county, and the full picture at any point.
 
-export type WindGrid = {cols: number; rows: number; u: Float32Array; v: Float32Array; speed: Float32Array};
+export type WindGrid = {cols: number; rows: number; u: Float32Array; v: Float32Array; speed: Float32Array; bbox: BBox; region: string};
 // 42 points: Open-Meteo counts each point as a call, so the grid stays small enough for its free limits
 const WIND_COLS = 7;
 const WIND_ROWS = 6;
 
-export async function fetchWind(signal?: AbortSignal): Promise<WindGrid> {
+export async function fetchWind(region: string, DATA_BBOX: BBox, signal?: AbortSignal): Promise<WindGrid> {
   const lats: number[] = [];
   const lngs: number[] = [];
   for (let r = 0; r < WIND_ROWS; r++)
@@ -165,7 +202,7 @@ export async function fetchWind(signal?: AbortSignal): Promise<WindGrid> {
     v[i] = s * Math.cos(rad);
     speed[i] = s;
   });
-  return {cols: WIND_COLS, rows: WIND_ROWS, u, v, speed};
+  return {cols: WIND_COLS, rows: WIND_ROWS, u, v, speed, bbox: DATA_BBOX, region};
 }
 
 export type Hourly = {time: number[]; [key: string]: number[]};
@@ -222,7 +259,8 @@ export async function fetchPoint([lng, lat]: LngLat, signal?: AbortSignal): Prom
 }
 
 // ---------------------------------------------------------------------------
-// National Weather Service alerts for Fresno County (SAME code 006019).
+// National Weather Service alerts for California. Each lists the counties it covers (SAME codes,
+// "0" + county FIPS), and the page shows only those for the selected place's region.
 
 export type Alert = {
   id: string;
@@ -236,6 +274,7 @@ export type Alert = {
   instruction: string;
   sender: string;
   url: string;
+  counties: string[]; // county FIPS, e.g. 06019
 };
 
 export async function fetchAlerts(signal?: AbortSignal): Promise<Alert[]> {
@@ -259,7 +298,6 @@ export async function fetchAlerts(signal?: AbortSignal): Promise<Alert[]> {
   };
   const j = await getJson<{features: F[]}>('https://api.weather.gov/alerts/active?area=CA', signal);
   return j.features
-    .filter((f) => f.properties.geocode.SAME?.includes('006019'))
     .map((f) => ({
       id: f.id,
       event: f.properties.event,
@@ -272,14 +310,15 @@ export async function fetchAlerts(signal?: AbortSignal): Promise<Alert[]> {
       instruction: f.properties.instruction ?? '',
       sender: f.properties.senderName ?? 'National Weather Service',
       url: f.properties['@id'],
+      counties: (f.properties.geocode.SAME ?? []).map((c) => c.slice(1)),
     }));
 }
 
 // ---------------------------------------------------------------------------
-// Wildfires: the national interagency feed of current incidents, within about 200 km.
+// Wildfires: the national interagency feed of current incidents, all of California and its edges.
 
 export async function fetchFires(signal?: AbortSignal): Promise<GeoJSON.FeatureCollection> {
-  const wide = `${DATA_BBOX.west - 1.2},${DATA_BBOX.south - 1.2},${DATA_BBOX.east + 1.2},${DATA_BBOX.north + 1.2}`;
+  const wide = bboxParam(CA);
   const url = `https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Incident_Locations_Current/FeatureServer/0/query?where=IncidentTypeCategory%3D%27WF%27&geometry=${wide}&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=IncidentName,IncidentSize,PercentContained,FireDiscoveryDateTime&outSR=4326&f=geojson`;
   const all = await getJson<GeoJSON.FeatureCollection>(url, signal);
   // The "current" feed keeps every incident until it is declared out: test records, tenth-of-an-acre
@@ -299,22 +338,3 @@ export async function fetchFires(signal?: AbortSignal): Promise<GeoJSON.FeatureC
   };
 }
 
-// ---------------------------------------------------------------------------
-// Place search (Photon, OpenStreetMap), kept to the county.
-
-export type Place = {name: string; detail: string; at: LngLat};
-export async function searchPlaces(q: string, signal?: AbortSignal): Promise<Place[]> {
-  const bbox = `${DATA_BBOX.west},${DATA_BBOX.south},${DATA_BBOX.east},${DATA_BBOX.north}`;
-  type P = {properties: Record<string, string | undefined>; geometry: {coordinates: LngLat}};
-  const j = await getJson<{features: P[]}>(
-    `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&bbox=${bbox}&limit=6&lang=en`,
-    signal,
-  );
-  return j.features.map((f) => {
-    const p = f.properties;
-    const street = [p.housenumber, p.street].filter(Boolean).join(' ');
-    const name = p.name ?? street ?? 'Unnamed place';
-    const detail = [p.name ? street : '', p.city ?? p.district, p.postcode].filter(Boolean).join(', ');
-    return {name, detail, at: f.geometry.coordinates};
-  });
-}

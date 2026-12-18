@@ -19,7 +19,8 @@ import {AqiStrip, PercentileRow} from './charts';
 export type SelectionView = {
   at: LngLat;
   place: string;
-  inCounty: boolean;
+  county: string | null; // county name, from simplified outlines
+  hasDetail: boolean; // inside a region with detailed layers (Fresno County, the Los Angeles pilot)
   a: Assessment;
   nearest: {site: Site; km: number; fresh: Obs | null; last: Obs | null}[];
   tract: TractProps | null;
@@ -85,7 +86,7 @@ export function PlaceCard({
             ) : (
               'No current observation'
             )}
-            {sel.inCounty ? '' : ', outside Fresno County'}
+            {sel.county ? `, ${sel.county} County` : ''}
             {sel.isDefault ? '. Default view: search or tap the map for another place' : ''}
             {sel.isPrivate ? '. Your location stays on this device' : ''}
           </Text>
@@ -106,7 +107,7 @@ export function PlaceCard({
         )}
         <VStack gap={0.5}>
           <Text type="large" weight="medium">
-            {c ? c.name : a.kind === 'none' && a.reason === 'stale' ? 'No current measurements' : a.kind === 'none' && a.reason === 'coverage' ? 'Outside live coverage' : 'No nearby measurements'}
+            {c ? c.name : a.kind === 'none' && a.reason === 'stale' ? 'No current measurements' : a.kind === 'none' && a.reason === 'coverage' ? 'Outside live coverage' : a.kind === 'none' && a.reason === 'history' ? 'No replay history here' : 'No nearby measurements'}
           </Text>
           <Text type="supporting" color="secondary">
             {a.kind === 'measured' ? <Kind k="Measured" /> : a.kind === 'estimated' ? <Kind k="Estimated" /> : null} {a.kind === 'none' ? '' : where}
@@ -122,7 +123,9 @@ export function PlaceCard({
       {a.kind === 'none' && (
         <Text type="supporting" color="secondary" display="block">
           {a.reason === 'coverage'
-            ? 'The map moved here, but live monitor readings cover Fresno County and its neighbors for now. The regional model forecast in Details still applies here.'
+            ? 'The map moved here, but Airshed reads California monitors only. The regional model forecast in Details still applies here.'
+            : a.reason === 'history'
+            ? 'Replay keeps a day of history only in the detailed regions, Fresno County and the Los Angeles pilot. Elsewhere the map holds the last few hours: go back to live for a reading here.'
             : a.reason === 'far'
             ? `The nearest monitor is ${a.nearestKm != null ? mi(a.nearestKm) : 'far'} away. Past ${mi(ESTIMATE_MAX_KM)} we do not estimate.`
             : a.reason === 'stale' && a.last
@@ -262,7 +265,7 @@ function Details({sel, point}: {sel: SelectionView; point: Live<PointData>}) {
       <VStack gap={2}>
         <HStack gap={1.5} vAlign="center" hAlign="between" wrap="wrap">
           <HStack gap={1.5} vAlign="center">
-            <Heading level={3}>Weather and the lid</Heading>
+            <Heading level={3}>Weather and mixing</Heading>
             <Kind k="Modeled" />
           </HStack>
           {sel.isReplay && <Kind k="Live now" />}
@@ -310,13 +313,15 @@ function Details({sel, point}: {sel: SelectionView; point: Live<PointData>}) {
           </>
         ) : (
           <Text type="supporting" color="secondary">
-            Pick a spot inside Fresno County to see its census tract.
+            {sel.hasDetail
+              ? 'Zoom in closer to load the census tracts here.'
+              : 'Neighborhood burden covers Fresno County and the Los Angeles pilot for now.'}
           </Text>
         )}
       </VStack>
 
       <Text type="supporting" color="secondary">
-        {sel.fire ? `Nearest active wildfire: ${sel.fire.name}, ${mi(sel.fire.km)} away.` : 'No active wildfire of 10 acres or more within about 80 miles of the county.'}
+        {sel.fire ? `Nearest active wildfire: ${sel.fire.name}, ${mi(sel.fire.km)} away.` : 'No active wildfire of 10 acres or more in California right now.'}
       </Text>
     </VStack>
   );

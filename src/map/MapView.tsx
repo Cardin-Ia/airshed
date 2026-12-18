@@ -7,11 +7,12 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import {animate} from 'animejs';
 import {CATEGORIES, aqiStepExpression, type Pollutant} from '../lib/aqi';
 import {COUNTY_BBOX, type LngLat} from '../lib/geo';
+import {DETAIL_REGIONS, type BBox, type Region} from '../lib/regions';
 import type {Monitors, WindGrid} from '../lib/sources';
 import {freshReading} from '../lib/trust';
-import type {CauseId, Static} from '../lib/causes';
+import type {CauseId, County, Static} from '../lib/causes';
 import {MAP_LOOK, type DesignId} from '../themes';
-import {paintSurface, cssToRgb, SURFACE_CORNERS} from './surface';
+import {paintSurface, cssToRgb, cornersOf} from './surface';
 import {WindField} from './wind';
 import {BIVARIATE} from './bivariate';
 
@@ -39,11 +40,13 @@ type Props = {
   layers: LayerState;
   tracts: GeoJSON.FeatureCollection | null; // with live `air` and `biv` properties
   selected: LngLat | null;
-  flight: {at: LngLat; zoom: number; nonce: number} | null;
+  flight: {at: LngLat; zoom: number; nonce: number; bounds?: BBox} | null;
   pin: ReactNode;
   onPick: (at: LngLat, siteId?: string) => void;
-  onMove?: (center: LngLat) => void;
+  onMove?: (view: MapViewState) => void;
+  detail: Region | null; // the detailed region in view, if any
 };
+export type MapViewState = {center: LngLat; zoom: number; bounds: BBox};
 
 // MapLibre finds its worker next to its own module, which bundlers move; point it there directly.
 maplibregl.setWorkerUrl(workerUrl);
@@ -53,20 +56,27 @@ const BLANK = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAw
 const prefersStill = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const FONT = ['Noto Sans Bold'];
 
-function countyLine(county: GeoJSON.Feature | null): GeoJSON.FeatureCollection {
-  if (!county) return EMPTY;
-  const g = county.geometry;
-  const rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map((p) => p[0]) : [];
+const outerRings = (cs: County[]) =>
+  cs.flatMap((c) => (c.geometry.type === 'Polygon' ? [c.geometry.coordinates[0]] : c.geometry.coordinates.map((p) => p[0])));
+/** Outlines of every county with detailed layers, so the statewide view shows where detail exists. */
+function detailLines(counties: County[] | null): GeoJSON.FeatureCollection {
+  if (!counties) return EMPTY;
+  const ids = new Set(DETAIL_REGIONS.flatMap((r) => r.detailCounties));
   return {
     type: 'FeatureCollection',
-    features: rings.map((r) => ({type: 'Feature', properties: {}, geometry: {type: 'LineString', coordinates: r}})),
+    features: outerRings(counties.filter((c) => ids.has(c.properties.fips))).map((r) => ({type: 'Feature', properties: {}, geometry: {type: 'LineString', coordinates: r}})),
   };
 }
-/** The world with the county cut out, to dim everything outside it. */
-function outside(county: GeoJSON.Feature | null): GeoJSON.FeatureCollection {
-  if (!county) return EMPTY;
-  const g = county.geometry;
-  const holes = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map((p) => p[0]) : [];
+/** One geometry for a region's detailed counties: the surface is clipped to it. */
+export function regionShape(counties: County[] | null, r: Region | null): GeoJSON.MultiPolygon | null {
+  if (!counties || !r) return null;
+  const cs = counties.filter((c) => r.detailCounties.includes(c.properties.fips));
+  return {type: 'MultiPolygon', coordinates: cs.flatMap((c) => (c.geometry.type === 'Polygon' ? [c.geometry.coordinates] : c.geometry.coordinates))};
+}
+/** The world with the active region cut out, to dim everything outside it. */
+function outside(shape: GeoJSON.MultiPolygon | null): GeoJSON.FeatureCollection {
+  if (!shape) return EMPTY;
+  const holes = shape.coordinates.map((p) => p[0]);
   return {
     type: 'FeatureCollection',
     features: [
@@ -138,13 +148,17 @@ export function MapView(p: Props) {
         latest.current.onPick([lng, lat], String(hit.properties.id));
       } else latest.current.onPick([e.lngLat.lng, e.lngLat.lat]);
     });
-    map.on('moveend', () => {
+    const report = () => {
       const c = map.getCenter();
-      latest.current.onMove?.([c.lng, c.lat]);
-    });
+      const b = map.getBounds();
+      latest.current.onMove?.({center: [c.lng, c.lat], zoom: map.getZoom(), bounds: {west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth()}});
+    };
+    // only settled views count: the opening flight reports where it lands, not where it starts
+    map.on('moveend', report);
     map.on('mouseenter', 'monitors', () => (map.getCanvas().style.cursor = 'pointer'));
     map.on('mouseleave', 'monitors', () => (map.getCanvas().style.cursor = ''));
     mapRef.current = map;
+    if (import.meta.env.DEV) Object.assign(window, {__map: map});
     windRef.current = new WindField(windCanvas.current!, map, prefersStill());
     return () => {
       windRef.current?.stop();
@@ -167,9 +181,8 @@ export function MapView(p: Props) {
   // ---- static shapes, and the opening flight once the county arrives ------
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !ready || !p.stat.county) return;
-    (map.getSource('county-line') as GeoJSONSource | undefined)?.setData(countyLine(p.stat.county));
-    (map.getSource('outside') as GeoJSONSource | undefined)?.setData(outside(p.stat.county));
+    if (!map || !ready || !p.stat.counties) return;
+    (map.getSource('county-line') as GeoJSONSource | undefined)?.setData(detailLines(p.stat.counties));
     if (p.stat.city) (map.getSource('city') as GeoJSONSource | undefined)?.setData(p.stat.city);
     const ink = cssToRgb(MAP_LOOK[p.design].line);
     const setProgress = (raw: number) => {
@@ -209,7 +222,15 @@ export function MapView(p: Props) {
     setProgress(0);
     animate(s, {t: 1, duration: 2600, ease: 'inOutQuad', onUpdate: () => setProgress(s.t)});
     map.flyTo({...target, pitch: look.pitch, bearing: look.terrain ? -14 : 0, duration: 3200, curve: 1.2, essential: false});
-  }, [ready, p.stat.county, p.stat.city, p.design]);
+  }, [ready, p.stat.counties, p.stat.city, p.design]);
+
+  // ---- dim outside the detailed region in view; nothing dims in the overview -------------------
+  const shape = useMemo(() => regionShape(p.stat.counties, p.detail), [p.stat.counties, p.detail]);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    (map.getSource('outside') as GeoJSONSource | undefined)?.setData(outside(shape));
+  }, [ready, shape]);
 
   // ---- monitors -----------------------------------------------------------
   useEffect(() => {
@@ -236,16 +257,18 @@ export function MapView(p: Props) {
     if (!map || !ready) return;
     const src = map.getSource('surface') as ImageSource | undefined;
     if (!src) return;
-    if (!p.monitors || p.hour == null || !p.layers.surface || p.layers.overlap) {
-      src.updateImage({url: BLANK, coordinates: SURFACE_CORNERS});
+    // the estimate surface exists only in detailed regions: elsewhere the map shows monitors and nothing between them
+    const box = p.detail?.bbox ?? DETAIL_REGIONS[0].bbox;
+    if (!p.detail || !p.monitors || p.hour == null || !p.layers.surface || p.layers.overlap) {
+      src.updateImage({url: BLANK, coordinates: cornersOf(box)});
       return;
     }
     const samples = p.monitors.sites.flatMap((s) => {
       const o = freshReading(s, p.hour!, p.pollutant);
       return o ? [{lng: s.lng, lat: s.lat, v: o.value}] : [];
     });
-    src.updateImage({url: paintSurface(samples, p.stat.county?.geometry ?? null), coordinates: SURFACE_CORNERS});
-  }, [ready, p.monitors, p.hour, p.pollutant, p.layers.surface, p.layers.overlap, p.stat.county]);
+    src.updateImage({url: paintSurface(samples, shape, box), coordinates: cornersOf(box)});
+  }, [ready, p.monitors, p.hour, p.pollutant, p.layers.surface, p.layers.overlap, p.detail, shape]);
 
   // ---- official contours, tracts, fires -----------------------------------
   useEffect(() => {
@@ -348,11 +371,13 @@ export function MapView(p: Props) {
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !p.flight) return;
-    map.flyTo({center: p.flight.at, zoom: p.flight.zoom, duration: prefersStill() ? 0 : 1800, essential: false});
+    const b = p.flight.bounds;
+    if (b) map.fitBounds([[b.west, b.south], [b.east, b.north]], {padding: 24, duration: prefersStill() ? 0 : 1800, essential: false});
+    else map.flyTo({center: p.flight.at, zoom: p.flight.zoom, duration: prefersStill() ? 0 : 1800, essential: false});
   }, [p.flight]);
 
   return (
-    <figure className="map" aria-label="Map of air quality across Fresno County">
+    <figure className="map" aria-label="Map of air quality across California">
       <section ref={box} className="map__gl" />
       <canvas ref={windCanvas} className="map__wind" aria-hidden="true" />
       {createPortal(p.pin, pinEl)}
@@ -430,7 +455,7 @@ function decorate(map: maplibregl.Map, design: DesignId) {
   map.addSource('city', {type: 'geojson', data: EMPTY});
   map.addSource('tracts', {type: 'geojson', data: EMPTY});
   map.addSource('contours', {type: 'geojson', data: EMPTY});
-  map.addSource('surface', {type: 'image', url: BLANK, coordinates: SURFACE_CORNERS});
+  map.addSource('surface', {type: 'image', url: BLANK, coordinates: cornersOf(DETAIL_REGIONS[0].bbox)});
   map.addSource('monitors', {type: 'geojson', data: EMPTY});
   map.addSource('fires', {type: 'geojson', data: EMPTY});
 

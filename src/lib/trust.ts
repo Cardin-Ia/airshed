@@ -57,7 +57,7 @@ export function freshObs(m: Monitors | null, hour: number | null, p: Pollutant):
 export type Assessment =
   | {kind: 'measured'; value: number; obs: Obs; km: number}
   | {kind: 'estimated'; value: number; nearest: Obs; nearestKm: number; n: number; obsHour: number}
-  | {kind: 'none'; reason: 'far' | 'stale' | 'nodata' | 'coverage'; nearestKm: number | null; last: Obs | null};
+  | {kind: 'none'; reason: 'far' | 'stale' | 'nodata' | 'coverage' | 'history'; nearestKm: number | null; last: Obs | null};
 
 /** Inverse-distance estimate within the pool, or null when the nearest fresh monitor is too far. */
 export function estimateAt(at: LngLat, obs: Obs[]): {value: number; nearest: Obs; nearestKm: number; n: number} | null {
@@ -114,6 +114,7 @@ export function provenance(a: Assessment): string {
   if (a.kind === 'measured') return `Measured at ${a.obs.site.name}`;
   if (a.kind === 'estimated') return `Estimated · nearest monitor ${mi(a.nearestKm)}`;
   if (a.reason === 'coverage') return 'Outside live coverage';
+  if (a.reason === 'history') return 'No replay history here';
   if (a.reason === 'far') return 'No nearby measurements';
   if (a.reason === 'stale') return 'No current measurements';
   return 'No measurements';

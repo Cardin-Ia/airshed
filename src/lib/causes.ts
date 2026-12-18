@@ -1,7 +1,9 @@
 // CalEnviroScreen 4.0 (California OEHHA, 2021): percentiles statewide, 0 to 100, per census tract.
 // These are long-run burdens, not today's readings: they show where pollution tends to come from
 // and who carries it, which is what the overlap view compares against the live air.
-import {useEffect, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
+import {boxesTouch, type BBox, type Region} from './regions';
+import {inPolygon, type LngLat} from './geo';
 
 export type CauseId =
   | 'PollutionP'
@@ -38,28 +40,101 @@ export type TractProps = {
   traffic: number;
 } & Record<CauseId, number | null>;
 
+export type County = GeoJSON.Feature<GeoJSON.Polygon | GeoJSON.MultiPolygon, {fips: string; name: string; bbox: [number, number, number, number]}>;
+export type Towns = GeoJSON.FeatureCollection<GeoJSON.Point, {name: string; area: number; incorporated: boolean}>;
+export type Tracts = GeoJSON.FeatureCollection<GeoJSON.Polygon | GeoJSON.MultiPolygon, TractProps>;
 export type Static = {
-  county: GeoJSON.Feature | null;
+  counties: County[] | null; // all 58, simplified
+  county: County | null; // Fresno County, for the Fresno context sections
   city: GeoJSON.Feature | null;
-  towns: GeoJSON.FeatureCollection<GeoJSON.Point, {name: string; area: number; incorporated: boolean}> | null;
-  tracts: GeoJSON.FeatureCollection<GeoJSON.Polygon | GeoJSON.MultiPolygon, TractProps> | null;
+  towns: Towns | null;
 };
 
 const base = import.meta.env.BASE_URL;
-const load = (f: string) => fetch(`${base}data/${f}`).then((r) => r.json());
+const load = (f: string) =>
+  fetch(`${base}data/${f}`).then((r) => {
+    if (!r.ok) throw new Error(`${f}: ${r.status}`);
+    return r.json();
+  });
 
 export function useStatic(): Static {
-  const [s, set] = useState<Static>({county: null, city: null, towns: null, tracts: null});
+  const [s, set] = useState<Static>({counties: null, county: null, city: null, towns: null});
   useEffect(() => {
-    Promise.all([load('county.json'), load('fresno-city.json'), load('towns.json'), load('tracts.json')]).then(
-      ([county, city, towns, tracts]) => {
-        // the feed marks missing percentiles as negative numbers
-        for (const f of tracts.features) for (const c of CAUSES) if (!(f.properties[c.id] >= 0)) f.properties[c.id] = null;
-        set({county: county.features[0], city: city.features[0], towns, tracts});
-      },
-    );
+    Promise.all([load('counties.json'), load('fresno-city.json'), load('towns.json')]).then(([counties, city, rows]) => {
+      const towns: Towns = {
+        type: 'FeatureCollection',
+        features: (rows as [string, number, number, number, number][]).map(([name, lng, lat, area, inc]) => ({
+          type: 'Feature',
+          properties: {name, area, incorporated: !!inc},
+          geometry: {type: 'Point', coordinates: [lng, lat]},
+        })),
+      };
+      const list = counties.features as County[];
+      set({counties: list, county: list.find((c) => c.properties.fips === '06019') ?? null, city: city.features[0], towns});
+    });
   }, []);
   return s;
+}
+
+/** The county a point falls in, from the simplified outlines (good to a few hundred meters at edges). */
+export function countyAt(counties: County[] | null, at: LngLat | null): County | null {
+  if (!counties || !at) return null;
+  return (
+    counties.find((c) => {
+      const [w, so, e, n] = c.properties.bbox;
+      return at[0] >= w && at[0] <= e && at[1] >= so && at[1] <= n && inPolygon(at, c.geometry);
+    }) ?? null
+  );
+}
+
+type Chunk = {fips: string; file: string; n: number; bbox: [number, number, number, number]};
+const chunkBox = (c: Chunk): BBox => ({west: c.bbox[0], south: c.bbox[1], east: c.bbox[2], north: c.bbox[3]});
+export type TractState = {tracts: Tracts | null; isLoading: boolean; error: string | null; reason: 'ok' | 'zoom' | 'none'};
+
+/**
+ * Census tracts for the detailed region in view, loaded chunk by chunk as the map moves. Nothing loads
+ * outside a detailed region or below its tract zoom, so the statewide view and phones stay light.
+ */
+export function useTracts(detail: Region | null, view: {bounds: BBox; zoom: number}): TractState {
+  const [index, setIndex] = useState<Chunk[] | null>(null);
+  const cache = useRef(new Map<string, Tracts['features']>());
+  const [version, setVersion] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(0);
+  useEffect(() => {
+    load('tracts/index.json').then(setIndex, (e) => setError(`Neighborhood layer did not load: ${e.message ?? e}`));
+  }, []);
+  const active = !!detail && view.zoom >= detail.tractZoom;
+  const wanted = useMemo(
+    () => (active && index ? index.filter((c) => detail!.detailCounties.includes(c.fips) && boxesTouch(chunkBox(c), view.bounds)) : []),
+    [active, index, detail, view.bounds],
+  );
+  useEffect(() => {
+    for (const c of wanted) {
+      if (cache.current.has(c.file)) continue;
+      cache.current.set(c.file, []); // claim it so a quick pan does not fetch twice
+      setPending((n) => n + 1);
+      load(`tracts/${c.file}`)
+        .then((fc: Tracts) => {
+          // the feed marks missing percentiles as negative numbers
+          for (const f of fc.features) for (const cz of CAUSES) if (!((f.properties[cz.id] as number) >= 0)) f.properties[cz.id] = null;
+          cache.current.set(c.file, fc.features);
+          setError(null);
+          setVersion((v) => v + 1);
+        })
+        .catch((e) => {
+          cache.current.delete(c.file);
+          setError(`Neighborhood layer did not load: ${e.message ?? e}`);
+        })
+        .finally(() => setPending((n) => n - 1));
+    }
+  }, [wanted]);
+  const tracts = useMemo<Tracts | null>(() => {
+    if (!wanted.length) return null;
+    return {type: 'FeatureCollection', features: wanted.flatMap((c) => cache.current.get(c.file) ?? [])};
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted, version]);
+  return {tracts, isLoading: pending > 0, error, reason: !detail ? 'none' : !active ? 'zoom' : 'ok'};
 }
 
 /** A place name for any point; inside Fresno it adds a side of town, which is how people locate themselves there. */

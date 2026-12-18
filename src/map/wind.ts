@@ -1,5 +1,5 @@
 import type {Map as MlMap} from 'maplibre-gl';
-import {DATA_BBOX} from '../lib/geo';
+import type {BBox} from '../lib/regions';
 import type {WindGrid} from '../lib/sources';
 
 /**
@@ -12,6 +12,7 @@ export class WindField {
   private particles: {lng: number; lat: number; age: number; life: number}[] = [];
   private raf = 0;
   private grid: WindGrid | null = null;
+  private box: BBox = {west: -121.4, south: 35.55, east: -117.95, north: 37.95};
   private color = 'rgba(255,255,255,0.6)';
   private last = 0;
   private canvas: HTMLCanvasElement;
@@ -32,7 +33,11 @@ export class WindField {
   }
 
   setGrid(grid: WindGrid | null) {
+    const moved = grid && grid.bbox !== this.box;
     this.grid = grid;
+    if (grid) this.box = grid.bbox;
+    // a new region: scatter the particles over it instead of waiting for them to drift in
+    if (moved) this.particles = this.particles.map(() => this.spawn(true));
     if (this.still) this.drawStill();
   }
   setColor(rgb: string) {
@@ -75,8 +80,8 @@ export class WindField {
   }
   private spawn(random = false) {
     return {
-      lng: DATA_BBOX.west + Math.random() * (DATA_BBOX.east - DATA_BBOX.west),
-      lat: DATA_BBOX.south + Math.random() * (DATA_BBOX.north - DATA_BBOX.south),
+      lng: this.box.west + Math.random() * (this.box.east - this.box.west),
+      lat: this.box.south + Math.random() * (this.box.north - this.box.south),
       age: random ? Math.random() * 120 : 0,
       life: 80 + Math.random() * 100,
     };
@@ -86,8 +91,8 @@ export class WindField {
   sample(lng: number, lat: number): [number, number] | null {
     const g = this.grid;
     if (!g) return null;
-    const fx = ((lng - DATA_BBOX.west) / (DATA_BBOX.east - DATA_BBOX.west)) * (g.cols - 1);
-    const fy = ((DATA_BBOX.north - lat) / (DATA_BBOX.north - DATA_BBOX.south)) * (g.rows - 1);
+    const fx = ((lng - this.box.west) / (this.box.east - this.box.west)) * (g.cols - 1);
+    const fy = ((this.box.north - lat) / (this.box.north - this.box.south)) * (g.rows - 1);
     if (fx < 0 || fy < 0 || fx > g.cols - 1 || fy > g.rows - 1) return null;
     const x0 = Math.floor(fx);
     const y0 = Math.floor(fy);
@@ -147,8 +152,8 @@ export class WindField {
     ctx.beginPath();
     for (let r = 0; r < g.rows; r++)
       for (let c = 0; c < g.cols; c++) {
-        const lng = DATA_BBOX.west + ((DATA_BBOX.east - DATA_BBOX.west) * c) / (g.cols - 1);
-        const lat = DATA_BBOX.north - ((DATA_BBOX.north - DATA_BBOX.south) * r) / (g.rows - 1);
+        const lng = this.box.west + ((this.box.east - this.box.west) * c) / (g.cols - 1);
+        const lat = this.box.north - ((this.box.north - this.box.south) * r) / (g.rows - 1);
         const i = r * g.cols + c;
         const p = this.map.project([lng, lat]);
         const len = 6 + Math.min(18, g.speed[i] * 4);

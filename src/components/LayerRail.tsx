@@ -22,7 +22,9 @@ export function CountySummary({
   hour,
   isLatest,
   onPickSite,
+  label,
 }: {
+  label: string;
   worst: {site: Site; value: number} | null;
   counts: number[];
   hour: number | null;
@@ -33,7 +35,7 @@ export function CountySummary({
   return (
     <VStack gap={2}>
       <Text type="supporting" color="secondary">
-        Fresno County monitors, {hour == null ? 'loading' : isLatest ? `measured ${fmt.hour(hour)}` : `replay of ${fmt.dayHour(hour)}`}
+        {label} monitors, {hour == null ? 'loading' : isLatest ? `measured ${fmt.hour(hour)}` : `replay of ${fmt.dayHour(hour)}`}
       </Text>
       {worst ? (
         <button type="button" className="worst" onClick={() => onPickSite(worst.site)}>
@@ -53,7 +55,7 @@ export function CountySummary({
         </Text>
       )}
       {total > 0 && (
-        <figure className="mix-bar" aria-label={`${total} monitors in the county reporting`}>
+        <figure className="mix-bar" aria-label={`${total} monitors reporting`}>
           <span className="mix-bar__track">
             {counts.map((n, i) =>
               n ? <span key={i} style={{flexGrow: n, background: CATEGORIES[i].color}} title={`${n} ${CATEGORIES[i].name}`} /> : null,
@@ -61,7 +63,7 @@ export function CountySummary({
           </span>
           <figcaption>
             <Text type="supporting" color="secondary">
-              {total} county monitors reporting:{' '}
+              {total} monitors reporting:{' '}
               {counts
                 .map((n, i) => (n ? `${n} ${CATEGORIES[i].short.toLowerCase()}` : null))
                 .filter(Boolean)

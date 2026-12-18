@@ -1626,7 +1626,7 @@ html {
   inset-block-start: 0.75rem;
   inset-inline: 0.75rem;
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   align-items: flex-start;
   gap: 0.5rem;
   pointer-events: none;
@@ -1938,5 +1938,51 @@ html {
     inset-block-start: 3.5rem;
     inset-inline: 0.5rem;
     max-inline-size: none;
+  }
+}
+
+/* ---- phase 3: regions and what the map can show where --------------------------------------- */
+.chipbtn--region {
+  margin-inline-start: auto;
+}
+.coverage {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 4.25rem;
+  inset-inline-end: 0.75rem;
+  max-inline-size: min(20rem, calc(100% - 25rem));
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--spacing-2) var(--spacing-3);
+  border-radius: var(--radius-md, 0.625rem);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+  background: var(--color-background-surface);
+  border: 1px solid var(--color-border-default);
+}
+@media (max-width: 40rem) {
+  .coverage {
+    inset-block-start: 3.5rem;
+    inset-inline: 0.5rem;
+    max-inline-size: none;
+    font-size: 0.75rem;
+  }
+}
+.chipbtn--region,
+.chipbtn--layers {
+  white-space: nowrap;
+}
+@media (max-width: 40rem) {
+  /* phones: search gets the whole first row, region and layers sit on the second */
+  .mapui {
+    flex-wrap: wrap;
+  }
+  .mapui .search {
+    flex: 1 1 100%;
+  }
+  .coverage,
+  .locnote {
+    inset-block-start: 6.25rem;
   }
 }
