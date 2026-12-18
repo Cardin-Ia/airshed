@@ -21,21 +21,24 @@ export type Sample = {lng: number; lat: number; v: number};
  * Inverse-distance weighting between monitors. It is an estimate, labelled as one:
  * it says nothing a monitor did not measure, it only shades the gaps between them.
  */
-export function idw(lng: number, lat: number, samples: Sample[], power = 2, reachKm = 90): number | null {
+export function idw(lng: number, lat: number, samples: Sample[], power = 2, reachKm = 50, maxNearestKm = 25): number | null {
+  // limits match src/lib/trust.ts: monitors within 50 km take part, and the nearest must be within 25 km
   const kx = 111.32 * Math.cos((lat * Math.PI) / 180);
   let num = 0;
   let den = 0;
+  let nearest = Infinity;
   for (const s of samples) {
     const dx = (s.lng - lng) * kx;
     const dy = (s.lat - lat) * 110.57;
     const d = Math.sqrt(dx * dx + dy * dy);
     if (d < 0.3) return s.v;
+    if (d < nearest) nearest = d;
     if (d > reachKm) continue;
     const w = 1 / d ** power;
     num += w * s.v;
     den += w;
   }
-  return den > 0 ? num / den : null;
+  return den > 0 && nearest <= maxNearestKm ? num / den : null;
 }
 
 type Ring = number[][];

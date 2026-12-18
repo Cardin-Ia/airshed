@@ -224,7 +224,19 @@ export async function fetchPoint([lng, lat]: LngLat, signal?: AbortSignal): Prom
 // ---------------------------------------------------------------------------
 // National Weather Service alerts for Fresno County (SAME code 006019).
 
-export type Alert = {id: string; event: string; headline: string; severity: string; ends: string | null; url: string};
+export type Alert = {
+  id: string;
+  event: string;
+  headline: string;
+  severity: string;
+  urgency: string;
+  effective: string | null;
+  ends: string | null;
+  description: string;
+  instruction: string;
+  sender: string;
+  url: string;
+};
 
 export async function fetchAlerts(signal?: AbortSignal): Promise<Alert[]> {
   type F = {
@@ -233,8 +245,14 @@ export async function fetchAlerts(signal?: AbortSignal): Promise<Alert[]> {
       event: string;
       headline: string | null;
       severity: string;
+      urgency: string;
+      effective: string | null;
+      onset: string | null;
       ends: string | null;
       expires: string | null;
+      description: string | null;
+      instruction: string | null;
+      senderName: string | null;
       geocode: {SAME?: string[]};
       '@id': string;
     };
@@ -247,7 +265,12 @@ export async function fetchAlerts(signal?: AbortSignal): Promise<Alert[]> {
       event: f.properties.event,
       headline: f.properties.headline ?? f.properties.event,
       severity: f.properties.severity,
+      urgency: f.properties.urgency,
+      effective: f.properties.onset ?? f.properties.effective,
       ends: f.properties.ends ?? f.properties.expires,
+      description: f.properties.description ?? '',
+      instruction: f.properties.instruction ?? '',
+      sender: f.properties.senderName ?? 'National Weather Service',
       url: f.properties['@id'],
     }));
 }

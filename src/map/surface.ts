@@ -41,7 +41,7 @@ export function paintSurface(samples: Sample[], county: GeoJSON.Geometry | null)
     const lat = latFromMerc(yTop - ((py + 0.5) / H) * (yTop - yBot));
     for (let px = 0; px < W; px++) {
       const lng = DATA_BBOX.west + ((px + 0.5) / W) * (DATA_BBOX.east - DATA_BBOX.west);
-      const v = idw(lng, lat, samples, 2, 110);
+      const v = idw(lng, lat, samples); // blank beyond 25 km of a fresh monitor: no estimate there
       if (v == null) continue;
       const [r, gg, b] = aqiRgb(v);
       const i = (py * W + px) * 4;

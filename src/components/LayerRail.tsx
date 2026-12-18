@@ -33,14 +33,14 @@ export function CountySummary({
   return (
     <VStack gap={2}>
       <Text type="supporting" color="secondary">
-        Fresno County, {hour == null ? 'loading' : isLatest ? `as of ${fmt.hour(hour)}` : fmt.dayHour(hour)}
+        Fresno County monitors, {hour == null ? 'loading' : isLatest ? `measured ${fmt.hour(hour)}` : `replay of ${fmt.dayHour(hour)}`}
       </Text>
       {worst ? (
         <button type="button" className="worst" onClick={() => onPickSite(worst.site)}>
           <AqiChip value={worst.value} />
           <span>
             <Text type="body" weight="medium" display="block">
-              Highest: {worst.site.name}
+              Highest measured: {worst.site.name}
             </Text>
             <Text type="supporting" color="secondary" display="block">
               {CATEGORIES.find((c) => worst.value <= c.max)?.name}
@@ -104,7 +104,7 @@ export function LayerRail({
         <VStack gap={1.5}>
           <Switch
             label="Estimate between monitors"
-            description="Shaded from the monitors by distance"
+            description="Estimated from fresh monitor readings by distance; blank more than 16 mi from any"
             value={layers.surface}
             onChange={(v) => set('surface', v)}
             labelPosition="start"
@@ -188,7 +188,7 @@ export function LayerRail({
       <Divider />
 
       <VStack gap={2}>
-        <Heading level={3}>Data freshness</Heading>
+        <Heading level={3}>Last checked</Heading>
         <ul className="fresh">
           {sources.map((s) => (
             <li key={s.name} data-state={s.error ? 'error' : s.isLoading ? 'loading' : 'ok'}>

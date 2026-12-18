@@ -26,7 +26,20 @@ Every source is public and needs no key. Each visitor's browser pulls it directl
 | [NIFC wildfire incidents](https://data-nifc.opendata.arcgis.com) | Current wildfires, filtered to fires of 10 acres or more found in the last 45 days and not contained | 15 min |
 | [CalEnviroScreen 4.0](https://oehha.ca.gov/calenviroscreen) | Pollution and health burden for each census tract (2021) | Stored in `public/data` |
 
-The color between monitors is an inverse-distance estimate: it fills gaps, it does not measure them. The model covers a grid about 40 km wide, so local peaks show up in the monitor readings, not in the model.
+### Measured, estimated, modeled
+
+Every number is labeled as one of three kinds. The rules live in `src/lib/trust.ts`.
+
+- **Measured.** Within 2 km (1.2 mi) of a reporting monitor, the site shows that monitor's own reading.
+- **Estimated.** From 2 km out to 25 km (16 mi) from the nearest reporting monitor, the site shows an inverse-distance estimate from monitors within 50 km.
+- **No nearby measurements.** Past 25 km, the site shows no number, not a guess.
+- **Modeled.** The Open-Meteo / Copernicus CAMS forecast covers a grid about 40 km wide, so local peaks appear in the monitor readings, not the model.
+
+These distances follow EPA's monitor siting scales (40 CFR Part 58, Appendix D): neighborhood scale is 0.5 to 4 km and urban scale 4 to 50 km. 2 km is the middle of neighborhood scale, 25 km is half of urban scale, and 50 km is the edge of urban scale.
+
+**Freshness.** AirNow posts hourly, usually one to two hours late. A reading counts as current for 3 hours after it is observed. Older readings are shown only as a labeled last known value and are never used in an estimate. Live, the cutoff is measured from the clock, so a stalled feed shows as stale. In replay, it is measured from the replayed hour.
+
+**Times.** "Observed" is the monitor hour. "Checked" is when the page last fetched the feed.
 
 ## Run it
 

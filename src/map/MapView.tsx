@@ -7,7 +7,8 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import {animate} from 'animejs';
 import {CATEGORIES, aqiStepExpression, type Pollutant} from '../lib/aqi';
 import {COUNTY_BBOX, type LngLat} from '../lib/geo';
-import {readingAt, readingValue, type Monitors, type WindGrid} from '../lib/sources';
+import type {Monitors, WindGrid} from '../lib/sources';
+import {freshReading} from '../lib/trust';
 import type {CauseId, Static} from '../lib/causes';
 import {MAP_LOOK, type DesignId} from '../themes';
 import {paintSurface, cssToRgb, SURFACE_CORNERS} from './surface';
@@ -208,7 +209,8 @@ export function MapView(p: Props) {
     const fc: GeoJSON.FeatureCollection = {
       type: 'FeatureCollection',
       features: p.monitors.sites.map((s) => {
-        const v = readingValue(readingAt(s, p.hour!), p.pollutant);
+        // only readings within the freshness window count; older ones draw as grey, unlabeled
+        const v = freshReading(s, p.hour!, p.pollutant)?.value ?? null;
         return {
           type: 'Feature',
           properties: {id: s.id, name: s.name, aqi: v == null ? -1 : Math.round(v), label: v == null ? '' : String(Math.round(v))},
@@ -230,8 +232,8 @@ export function MapView(p: Props) {
       return;
     }
     const samples = p.monitors.sites.flatMap((s) => {
-      const v = readingValue(readingAt(s, p.hour!), p.pollutant);
-      return v == null ? [] : [{lng: s.lng, lat: s.lat, v}];
+      const o = freshReading(s, p.hour!, p.pollutant);
+      return o ? [{lng: s.lng, lat: s.lat, v: o.value}] : [];
     });
     src.updateImage({url: paintSurface(samples, p.stat.county?.geometry ?? null), coordinates: SURFACE_CORNERS});
   }, [ready, p.monitors, p.hour, p.pollutant, p.layers.surface, p.layers.overlap, p.stat.county]);

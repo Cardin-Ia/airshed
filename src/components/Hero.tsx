@@ -1,13 +1,11 @@
 import {useEffect, useMemo, useRef} from 'react';
 import {motion, useReducedMotion, useScroll, useTransform} from 'motion/react';
-import {Button} from '@astryxdesign/core/Button';
 import {category, hexToRgb} from '../lib/aqi';
 import type {Reading, Site} from '../lib/sources';
-import type {Place} from '../lib/sources';
 import {MAP_LOOK, type DesignId} from '../themes';
 import {Smog, type SmogParams} from '../fx/smog';
 import {RollingNumber, Ticker, Words} from './Motion';
-import {Search} from './Chrome';
+import {fmt} from '../lib/useLive';
 
 function cssVec(css: string): [number, number, number] {
   const c = document.createElement('canvas');
@@ -36,7 +34,7 @@ export function Hero({
   windMph,
   windFromDeg,
   ticker,
-  onPickPlace,
+  note,
   onPickSite,
 }: {
   design: DesignId;
@@ -47,7 +45,7 @@ export function Hero({
   windMph: number | null;
   windFromDeg: number | null;
   ticker: {site: Site; reading: Reading | undefined}[];
-  onPickPlace: (p: Place) => void;
+  note: string;
   onPickSite: (s: Site) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -82,7 +80,7 @@ export function Hero({
   }, [still]);
   useEffect(() => smog.current?.set(params), [params]);
 
-  // the hero drifts up and fades as the map rises over it
+  // the intro drifts up and fades as the story below takes over
   const {scrollYProgress} = useScroll({target: box, offset: ['start start', 'end start']});
   const y = useTransform(scrollYProgress, [0, 1], ['0%', still ? '0%' : '18%']);
   const fade = useTransform(scrollYProgress, [0, 0.8], [1, still ? 1 : 0.2]);
@@ -97,22 +95,24 @@ export function Hero({
     <section ref={box} className="hero" aria-labelledby="hero-h">
       <canvas ref={canvas} className="hero__smog" aria-hidden="true" />
       <motion.section className="hero__inner" style={{y, opacity: fade}}>
-        <h1 id="hero-h" className="hero__h" key={headline}>
-          <Words text={headline} onLoad delay={0.2} />
-        </h1>
-        <motion.section
-          className="hero__ask"
+        <h2 id="hero-h" className="hero__h" key={headline}>
+          <Words text={headline} delay={0.1} />
+        </h2>
+        <motion.p
+          className="hero__lead"
           initial={still ? false : {opacity: 0, y: 16}}
-          animate={{opacity: 1, y: 0}}
-          transition={{delay: 0.9, duration: 0.7, ease: [0.22, 1, 0.36, 1]}}>
-          <Search onPick={onPickPlace} />
-          <Button label="Open the live map" variant="primary" size="lg" onClick={() => document.getElementById('map')?.scrollIntoView({behavior: still ? 'auto' : 'smooth'})} />
-        </motion.section>
+          whileInView={{opacity: 1, y: 0}}
+          viewport={{once: true}}
+          transition={{delay: 0.6, duration: 0.7, ease: [0.22, 1, 0.36, 1]}}>
+          Why the valley holds its air, told with tonight's live numbers. Scroll to watch the lid move.
+        </motion.p>
 
         <section className="hero__reading" aria-label="Air quality in Fresno now">
           <RollingNumber value={aqi} className="hero__num" />
           <dl className="hero__facts">
             <dt>AQI in Fresno</dt>
+            <dd className="hero__note">{note}{hour ? `, observed ${fmt.hour(hour)}` : ''}</dd>
+            <dt className="visually-hidden">Category</dt>
             <dd>
               <span className="hero__cat" style={cat ? {background: cat.color, color: cat.ink} : undefined}>
                 {cat ? cat.name : 'Waiting for readings'}
@@ -120,7 +120,7 @@ export function Hero({
             </dd>
             {worst && (
               <>
-                <dt>Highest monitor</dt>
+                <dt>Highest measured</dt>
                 <dd>
                   {worst.site.name}, {Math.round(worst.value)}
                 </dd>

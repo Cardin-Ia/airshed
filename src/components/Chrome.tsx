@@ -1,13 +1,14 @@
 import {useEffect, useRef, useState} from 'react';
+import {Popover} from '@astryxdesign/core/Popover';
 import {IconButton} from '@astryxdesign/core/IconButton';
 import {Icon} from '@astryxdesign/core/Icon';
 import {Button} from '@astryxdesign/core/Button';
 import {Slider} from '@astryxdesign/core/Slider';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {Text} from '@astryxdesign/core/Text';
+import {Heading, Text} from '@astryxdesign/core/Text';
 import {HStack} from '@astryxdesign/core/Layout';
 import {Pause as PauseIcon, Play as PlayIcon} from 'lucide-react';
-import {searchPlaces, type Place} from '../lib/sources';
+import {searchPlaces, type Alert, type Place} from '../lib/sources';
 import {fmt} from '../lib/useLive';
 import {DESIGNS, type DesignId} from '../themes';
 import type {LngLat} from '../lib/geo';
@@ -180,7 +181,7 @@ export function TimeBar({
         />
         <span className="timebar__now">
           <Text type="body" weight="medium" hasTabularNumbers>
-            {isLatest ? `Now, ${fmt.hour(hours[index])}` : fmt.dayHour(hours[index])}
+            {isLatest ? `Latest, ${fmt.hour(hours[index])}` : `Replay, ${fmt.dayHour(hours[index])}`}
           </Text>
         </span>
         <span className="timebar__slider">
@@ -203,5 +204,86 @@ export function TimeBar({
         <Button label="Live" size="sm" variant={isLatest ? 'ghost' : 'secondary'} isDisabled={isLatest} onClick={() => setIndex(null)} />
       </HStack>
     </section>
+  );
+}
+
+/** One control for the three designs: a menu on desktop, a sheet on phones. */
+export function Appearance({value, onChange}: {value: DesignId; onChange: (d: DesignId, from: {x: number; y: number}) => void}) {
+  const [isOpen, setOpen] = useState(false);
+  const current = DESIGNS.find((d) => d.id === value)!;
+  return (
+    <Popover
+      presentation="adaptive"
+      placement="below"
+      alignment="end"
+      label="Appearance"
+      isOpen={isOpen}
+      onOpenChange={setOpen}
+      content={
+        <section className="appearance">
+          <Text type="label" weight="medium">
+            Appearance
+          </Text>
+          <DesignSwitch
+            value={value}
+            onChange={(d, from) => {
+              setOpen(false);
+              onChange(d, from);
+            }}
+          />
+        </section>
+      }>
+      <button type="button" className="chipbtn" data-design={value} aria-haspopup="dialog" aria-expanded={isOpen}>
+        <span className="chipbtn__swatch design__preview" aria-hidden="true">
+          <span className="design__land" />
+          <span className="design__blob" />
+        </span>
+        <span className="chipbtn__label">{current.label}</span>
+      </button>
+    </Popover>
+  );
+}
+
+/** The active NWS alert as one compact chip; the full text, severity and times open from it. */
+export function AlertChip({alerts}: {alerts: Alert[]}) {
+  const [isOpen, setOpen] = useState(false);
+  if (!alerts.length) return null;
+  const a = alerts[0];
+  const until = a.ends ? fmt.dayHour(Date.parse(a.ends)) : null;
+  return (
+    <Popover
+      presentation="adaptive"
+      placement="below"
+      alignment="start"
+      label="Weather alerts for Fresno County"
+      isOpen={isOpen}
+      onOpenChange={setOpen}
+      width={420}
+      content={
+        <section className="alertfull">
+          {alerts.map((x) => (
+            <article key={x.id}>
+              <Heading level={3}>{x.event}</Heading>
+              <Text type="supporting" color="secondary" display="block">
+                Severity: {x.severity}. Urgency: {x.urgency}.
+                {x.effective ? ` From ${fmt.dayHour(Date.parse(x.effective))}` : ''}
+                {x.ends ? ` until ${fmt.dayHour(Date.parse(x.ends))}.` : '.'} {x.sender}.
+              </Text>
+              <Text display="block">{x.headline}</Text>
+              {x.description && <p className="alertfull__text">{x.description}</p>}
+              {x.instruction && <p className="alertfull__text">{x.instruction}</p>}
+            </article>
+          ))}
+        </section>
+      }>
+      <button type="button" className="chipbtn chipbtn--alert" aria-haspopup="dialog" aria-expanded={isOpen}>
+        <span className="chipbtn__dot" aria-hidden="true" />
+        <span className="chipbtn__label">
+          {a.event}
+          {until ? <span className="chipbtn__until">, until {until}</span> : null}
+          {alerts.length > 1 ? ` +${alerts.length - 1}` : ''}
+        </span>
+      </button>
+    </Popover>
   );
 }

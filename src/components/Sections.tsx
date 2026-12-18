@@ -7,6 +7,7 @@ import {category, CATEGORIES} from '../lib/aqi';
 import {fmt, type Live} from '../lib/useLive';
 import type {Monitors, PointData, Site} from '../lib/sources';
 import {CAUSES, type CauseId, type TractProps} from '../lib/causes';
+import {STALE_HOURS} from '../lib/trust';
 import type {LngLat} from '../lib/geo';
 import {AqiChip} from './bits';
 import {LidFigure, MixChart, Sparkline} from './charts';
@@ -41,7 +42,7 @@ function Band({id, title, lead, children}: {id: string; title: string; lead: Rea
   );
 }
 
-type Row = {site: Site; now: number | null; peak: number | null; series: (number | null)[]; pm25: number | null; ozone: number | null};
+type Row = {site: Site; now: number | null; obsT: number | null; isStale: boolean; peak: number | null; series: (number | null)[]; pm25: number | null; ozone: number | null};
 
 /** Every county monitor ranked, each bar growing to its reading as the list arrives. */
 export function MonitorsBand({monitors, inCounty, onPick}: {monitors: Monitors | null; inCounty: (s: Site) => boolean; onPick: (s: Site) => void}) {
@@ -61,10 +62,12 @@ export function MonitorsBand({monitors, inCounty, onPick}: {monitors: Monitors |
         }
         return null;
       };
-      return {site, now: last?.aqi ?? null, peak: known.length ? Math.max(...known) : null, series, pm25: latestOf('pm25'), ozone: latestOf('ozone')};
+      // older than the freshness window: kept on the list, greyed and labeled, never ranked as current
+      const isStale = lastT == null || Date.now() - lastT > STALE_HOURS * 3600e3;
+      return {site, now: last?.aqi ?? null, obsT: lastT ?? null, isStale, peak: known.length ? Math.max(...known) : null, series, pm25: latestOf('pm25'), ozone: latestOf('ozone')};
     })
-    .sort((a, b) => (b.now ?? -1) - (a.now ?? -1));
-  const worst = rows[0];
+    .sort((a, b) => Number(a.isStale) - Number(b.isStale) || (b.now ?? -1) - (a.now ?? -1));
+  const worst = rows.find((r) => !r.isStale);
   const max = Math.max(150, ...rows.map((r) => r.peak ?? 0));
   return (
     <Band
@@ -73,7 +76,7 @@ export function MonitorsBand({monitors, inCounty, onPick}: {monitors: Monitors |
       lead={
         worst?.now != null ? (
           <>
-            {worst.site.name} reads {Math.round(worst.now)}, {category(worst.now)?.name.toLowerCase()}. Each bar is the reading now;
+            Measured at the monitors. {worst.site.name} reads {Math.round(worst.now)}, {category(worst.now)?.name.toLowerCase()}. Each bar is the latest hour;
             the thin mark is its peak in the last 26 hours. Pick a monitor to fly to it.
           </>
         ) : (
@@ -82,9 +85,10 @@ export function MonitorsBand({monitors, inCounty, onPick}: {monitors: Monitors |
       }>
       <ol className="board">
         {rows.map((r, i) => {
-          const c = category(r.now);
+          const c = r.isStale ? null : category(r.now);
           return (
             <motion.li
+              data-stale={r.isStale || undefined}
               key={r.site.id}
               initial={still ? false : {opacity: 0, y: 18}}
               whileInView={{opacity: 1, y: 0}}
@@ -105,20 +109,22 @@ export function MonitorsBand({monitors, inCounty, onPick}: {monitors: Monitors |
                     className="board__fill"
                     style={{background: c?.color}}
                     initial={still ? false : {scaleX: 0}}
-                    whileInView={{scaleX: (r.now ?? 0) / max}}
+                    whileInView={{scaleX: r.isStale ? 0 : (r.now ?? 0) / max}}
                     viewport={{once: true}}
                     transition={{duration: 1.1, ease: EASE, delay: 0.15 + Math.min(i, 10) * 0.05}}
                   />
                   {r.peak != null && <span className="board__peak" style={{insetInlineStart: `${(r.peak / max) * 100}%`}} />}
                 </span>
                 <span className="board__v" style={c ? {color: c.color} : undefined}>
-                  {r.now == null ? '–' : Math.round(r.now)}
+                  {r.now == null || r.isStale ? '–' : Math.round(r.now)}
                 </span>
                 <span className="board__spark">
                   <Sparkline values={r.series} label={`${r.site.name}, last 26 hours, peak ${r.peak ?? 'unknown'}`} />
                 </span>
                 <span className="board__detail">
-                  {[r.pm25 != null ? `PM2.5 ${r.pm25} µg/m³` : null, r.ozone != null ? `ozone ${r.ozone} ppb` : null].filter(Boolean).join(', ') || 'AQI only'}
+                  {r.isStale
+                    ? `Stale: last ${r.now == null ? 'none' : Math.round(r.now)}${r.obsT ? ` at ${fmt.dayHour(r.obsT)}` : ''}`
+                    : [r.obsT ? `Observed ${fmt.hour(r.obsT)}` : null, r.pm25 != null ? `PM2.5 ${r.pm25} µg/m³` : null, r.ozone != null ? `ozone ${r.ozone} ppb` : null].filter(Boolean).join(', ')}
                 </span>
               </button>
             </motion.li>
@@ -286,7 +292,7 @@ export function OverlapBand({
                 {h.town}
               </Text>
               <Text type="supporting" color="secondary" display="block">
-                Tract {String(h.tract.tract).slice(-6)}, {h.tract.ACS2019TotalPop.toLocaleString()} people, asthma ER visits{' '}
+                Estimated AQI from nearby monitors. Tract {String(h.tract.tract).slice(-6)}, {h.tract.ACS2019TotalPop.toLocaleString()} people, asthma ER visits{' '}
                 {h.tract.asthmaP == null ? 'unknown' : `${Math.round(h.tract.asthmaP)}th percentile`}
               </Text>
             </span>
@@ -324,14 +330,14 @@ export function SourcesBand({sources}: {sources: (SourceStatus & {what: string; 
               {s.what}
             </Text>
             <Text type="supporting" display="block">
-              {s.every}. {s.error ? `Last try failed: ${s.error}` : s.updatedAt ? `Updated ${fmt.clock(s.updatedAt)}.` : 'Loading.'}
+              {s.every}. {s.error ? `Last try failed: ${s.error}` : s.updatedAt ? `Checked ${fmt.clock(s.updatedAt)}.` : 'Loading.'}
             </Text>
           </li>
         ))}
       </ul>
       <VStack gap={1} maxWidth="44rem">
         <Text type="supporting" color="secondary">
-          The estimate between monitors is inverse-distance weighting: closer monitors count more. It fills gaps, it does not measure
+          Measured, estimated, modeled. Within 2 km (1.2 mi) of a reporting monitor we show its own reading. From there to 25 km (16 mi) from the nearest one, we show an inverse-distance estimate from monitors within 50 km: closer monitors count more. Past 25 km we show no number. These follow EPA's monitor siting scales (neighborhood scale 0.5 to 4 km, urban scale 4 to 50 km). A reading is current for 3 hours after it is observed; older readings are shown only as a labeled last known value. Model numbers come from a regional grid about 40 km wide and are labeled as modeled. The estimate fills gaps, it does not measure
           them. Low-cost sensors such as PurpleAir would add street-level detail but need a key, so they are not included. Colors follow
           the EPA scale: {CATEGORIES.map((c) => c.name.toLowerCase()).join(', ')}.
         </Text>
@@ -368,7 +374,7 @@ export function ForecastBand({fresno, measured}: {fresno: Live<PointData>; measu
       title="Will it clear? The next four days"
       lead={
         <>
-          The air-quality model's outlook for Fresno.{' '}
+          Modeled, not measured: the regional air-quality model's outlook for Fresno.{' '}
           {gap != null && Math.abs(gap) >= 10
             ? `Right now it reads ${Math.round(modelNow)} while the monitors measure ${Math.round(measured!)}, so read it for the trend, not the exact number.`
             : 'Right now it agrees closely with the monitors.'}
