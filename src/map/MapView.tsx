@@ -110,6 +110,15 @@ export function MapView(p: Props) {
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const drawn = useRef(false);
   const [ready, setReady] = useState(0);
+  // motion that is only decoration (the pulse, the wind particles) stops while the map is off screen
+  const [onScreen, setOnScreen] = useState(true);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => setOnScreen(e.isIntersecting), {threshold: 0.05});
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
   const latest = useRef(p);
   latest.current = p;
   const pinEl = useMemo(() => {
@@ -121,12 +130,17 @@ export function MapView(p: Props) {
   // ---- create the map once ------------------------------------------------
   useEffect(() => {
     const look = MAP_LOOK[latest.current.design];
+    // the map opens where it will stay: a shared place, or Fresno County. No opening flight, so it
+    // can be read and dragged from the first frame.
+    const f0 = latest.current.flight;
     const map = new maplibregl.Map({
       container: box.current!,
       style: look.style,
-      center: [-119.9, 36.95],
-      zoom: 6.1,
-      pitch: 0,
+      ...(f0
+        ? {center: f0.at, zoom: f0.zoom}
+        : {bounds: [[COUNTY_BBOX.west, COUNTY_BBOX.south], [COUNTY_BBOX.east, COUNTY_BBOX.north]] as [[number, number], [number, number]], fitBoundsOptions: {padding: 40}}),
+      pitch: look.pitch,
+      bearing: look.terrain ? -14 : 0,
       maxPitch: 75,
       // all of California, with a margin, since search covers the whole state
       maxBounds: [
@@ -154,7 +168,8 @@ export function MapView(p: Props) {
       const b = map.getBounds();
       latest.current.onMove?.({center: [c.lng, c.lat], zoom: map.getZoom(), bounds: {west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth()}});
     };
-    // only settled views count: the opening flight reports where it lands, not where it starts
+    // the map starts where it stays, so its first view is real: report it, then every settled move
+    map.once('load', report);
     map.on('moveend', report);
     map.on('mouseenter', 'monitors', () => (map.getCanvas().style.cursor = 'pointer'));
     map.on('mouseleave', 'monitors', () => (map.getCanvas().style.cursor = ''));
@@ -203,26 +218,14 @@ export function MapView(p: Props) {
       return;
     }
     drawn.current = true;
-    const look = MAP_LOOK[p.design];
-    const cam = map.cameraForBounds(
-      [
-        [COUNTY_BBOX.west, COUNTY_BBOX.south],
-        [COUNTY_BBOX.east, COUNTY_BBOX.north],
-      ],
-      {padding: 40},
-    );
-    // a shared link opens on its place, not on the whole county
-    const f = latest.current.flight;
-    const target = f ? {center: f.at, zoom: f.zoom} : cam;
+    // the detailed counties' outline draws itself once, over a map that is already usable
     if (prefersStill()) {
       setProgress(1);
-      map.jumpTo({...target, pitch: look.pitch, bearing: look.terrain ? -14 : 0});
       return;
     }
     const s = {t: 0};
     setProgress(0);
-    animate(s, {t: 1, duration: 2600, ease: 'inOutQuad', onUpdate: () => setProgress(s.t)});
-    map.flyTo({...target, pitch: look.pitch, bearing: look.terrain ? -14 : 0, duration: 3200, curve: 1.2, essential: false});
+    animate(s, {t: 1, duration: 1200, ease: 'inOutQuad', onUpdate: () => setProgress(s.t)});
   }, [ready, p.stat.counties, p.stat.city, p.design]);
 
   // ---- dim outside the detailed region in view; nothing dims in the overview -------------------
@@ -333,7 +336,7 @@ export function MapView(p: Props) {
   // ---- the pulse on unhealthy monitors --------------------------------------
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !ready || prefersStill()) return;
+    if (!map || !ready || prefersStill() || !onScreen) return;
     let raf = 0;
     const t0 = performance.now();
     const tick = (now: number) => {
@@ -348,7 +351,7 @@ export function MapView(p: Props) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [ready]);
+  }, [ready, onScreen]);
 
   // ---- wind -----------------------------------------------------------------
   useEffect(() => {
@@ -356,9 +359,9 @@ export function MapView(p: Props) {
     if (!w) return;
     w.setGrid(p.wind);
     w.setColor(cssToRgb(MAP_LOOK[p.design].ink, p.design === 'inversion' ? 0.55 : 0.5));
-    if (p.layers.wind) w.start();
+    if (p.layers.wind && onScreen) w.start();
     else w.stop();
-  }, [p.wind, p.layers.wind, p.design, ready]);
+  }, [p.wind, p.layers.wind, p.design, ready, onScreen]);
 
   // ---- the pin and its card --------------------------------------------------
   useEffect(() => {
@@ -377,9 +380,11 @@ export function MapView(p: Props) {
     if (pt.y > room) map.panBy([0, pt.y - room], {duration: prefersStill() ? 0 : 500});
   }, [p.selected, pinEl]);
 
+  const firstFlight = useRef(p.flight?.nonce);
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !p.flight) return;
+    // the opening place is already set in the constructor
+    if (!map || !p.flight || p.flight.nonce === firstFlight.current) return;
     const b = p.flight.bounds;
     if (b) map.fitBounds([[b.west, b.south], [b.east, b.north]], {padding: 24, duration: prefersStill() ? 0 : 1800, essential: false});
     else map.flyTo({center: p.flight.at, zoom: p.flight.zoom, duration: prefersStill() ? 0 : 1800, essential: false});
@@ -485,7 +490,7 @@ function decorate(map: maplibregl.Map, design: DesignId) {
   map.addLayer({id: 'county-line', type: 'line', source: 'county-line', layout: {'line-join': 'round', 'line-cap': 'round'}, paint: {'line-width': 2, 'line-gradient': ['interpolate', ['linear'], ['line-progress'], 0, ink, 1, ink]}}, below);
 
   // satellite smoke: overhead plumes, drawn in a neutral smoke tone so they never read as an AQI colour
-  const smokeTone = cssToRgb('oklch(62% 0.02 70)');
+  const smokeTone = cssToRgb(look.ink, 0.85);
   map.addLayer({id: 'smoke-fill', type: 'fill', source: 'smoke', layout: {visibility: 'none'}, paint: {
     'fill-color': smokeTone,
     'fill-opacity': ['match', ['get', 'density'], 'Heavy', 0.5, 'Medium', 0.34, 0.2],

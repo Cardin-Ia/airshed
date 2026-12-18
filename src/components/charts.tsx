@@ -125,12 +125,15 @@ export function LidFigure({
   aqi,
   warmerAloft,
   isScrubbed = false,
+  depth = 0,
 }: {
   mixM: number | null;
   aqi: number | null;
   warmerAloft: number | null;
   /** driven by scroll: follow the value directly instead of springing to it */
   isScrubbed?: boolean;
+  /** 0 to 1 as the story's captions progress: far ridges, haze, lid and foreground part slightly */
+  depth?: number;
 }) {
   const W = 640;
   const H = 260;
@@ -141,6 +144,9 @@ export function LidFigure({
   const y = (m: number) => floor - Math.sqrt(Math.max(0, m - valleyFloor) / (maxM - valleyFloor)) * (floor - 18);
   const x = (f: number) => f * W;
   const ground = PROFILE.map(([f, m]) => `${x(f).toFixed(1)},${y(m).toFixed(1)}`).join(' L');
+  // the farther ranges behind, a little higher and softer: only there to give the bowl depth
+  const far = PROFILE.map(([f, m]) => `${x(f).toFixed(1)},${y(Math.max(valleyFloor, m * 1.12 + 60)).toFixed(1)}`).join(' L');
+  const hazeId = useId();
   const lidRef = useRef<SVGGElement>(null);
   const hazeRef = useRef<SVGRectElement>(null);
   const lidM = mixM == null ? null : Math.max(30, Math.min(3000, mixM)) + valleyFloor;
@@ -156,7 +162,7 @@ export function LidFigure({
     const apply = () => {
       g.setAttribute('transform', `translate(0 ${s.v.toFixed(1)})`);
       h.setAttribute('y', s.v.toFixed(1));
-      h.setAttribute('height', Math.max(0, floor - s.v).toFixed(1));
+      h.setAttribute('height', Math.max(0, floor + 14 - s.v).toFixed(1));
     };
     if (still() || isScrubbed) {
       s.v = target;
@@ -173,8 +179,24 @@ export function LidFigure({
   const ft = lidM == null ? null : Math.round(((lidM - valleyFloor) * 3.281) / 10) * 10;
   return (
     <svg className="lid" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Cross-section of the valley. The mixing height is ${ft ?? 'unknown'} feet above the valley floor.`}>
-      <rect ref={hazeRef} x="0" width={W} y={target} height={floor - target} fill={cat?.color ?? 'currentColor'} className="lid__haze" />
-      <path d={`M0,${H} L${ground} L${W},${H} Z`} className="lid__ground" />
+      <defs>
+        {/* trapped air: densest against the lid, thinning toward the ground */}
+        <linearGradient id={hazeId} x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0" stopColor={cat?.color ?? 'currentColor'} stopOpacity="0.62" />
+          <stop offset="0.35" stopColor={cat?.color ?? 'currentColor'} stopOpacity="0.34" />
+          <stop offset="1" stopColor={cat?.color ?? 'currentColor'} stopOpacity="0.2" />
+        </linearGradient>
+      </defs>
+      <g className="lid__layer" style={{transform: `translateY(${(-10 * depth).toFixed(2)}px)`}}>
+        <path d={`M0,${H} L${far} L${W},${H} Z`} className="lid__far" />
+      </g>
+      <g className="lid__layer" style={{transform: `translateY(${(2.5 * depth).toFixed(2)}px)`}}>
+        <rect ref={hazeRef} x="0" width={W} y={target} height={floor + 14 - target} fill={`url(#${hazeId})`} className="lid__haze" />
+      </g>
+      <g className="lid__layer" style={{transform: `translateY(${(12 * depth).toFixed(2)}px)`}}>
+        <path d={`M0,${H + 10} L${ground} L${W},${H + 10} Z`} className="lid__ground" />
+      </g>
+      <g className="lid__layer" style={{transform: `translateY(${(-4 * depth).toFixed(2)}px)`}}>
       <g ref={lidRef} transform={`translate(0 ${target})`}>
         <line x1={x(0.17)} x2={x(0.6)} y1="0" y2="0" className="lid__line" />
         <text x={x(0.2)} y="-10" className="lid__label">
@@ -187,6 +209,7 @@ export function LidFigure({
               : `Air a mile up is ${Math.round(-warmerAloft)}°F cooler than the ground`}
           </text>
         )}
+      </g>
       </g>
       <text x={x(0.07)} y={y(1150) - 10} textAnchor="middle" className="lid__place">
         Coast Range

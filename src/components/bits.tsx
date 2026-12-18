@@ -1,34 +1,6 @@
-import {useEffect, useRef} from 'react';
-import {animate} from 'motion';
 import {category} from '../lib/aqi';
 
-/** An AQI figure that counts to each new value instead of jumping. */
-export function CountUp({value, className}: {value: number | null; className?: string}) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const prev = useRef(0);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (value == null) {
-      el.textContent = '–';
-      return;
-    }
-    const to = Math.round(value);
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      el.textContent = String(to);
-      prev.current = to;
-      return;
-    }
-    const c = animate(prev.current, to, {
-      duration: 0.9,
-      ease: [0.22, 1, 0.36, 1],
-      onUpdate: (v) => (el.textContent = String(Math.round(v))),
-    });
-    prev.current = to;
-    return () => c.stop();
-  }, [value]);
-  return <span ref={ref} className={className} />;
-}
+
 
 /** A small filled chip in the category colour with the number on it. */
 export function AqiChip({value, size = 'md'}: {value: number | null; size?: 'sm' | 'md'}) {
@@ -64,5 +36,20 @@ export function AqiKey() {
         </li>
       ))}
     </ol>
+  );
+}
+
+/**
+ * The Airshed mark: the valley in cross-section, mountains on both sides, and the inversion lid
+ * across it with the air it traps. Drawn from the favicon. The lid takes the theme accent, never an
+ * AQI colour, so the brand can't be mistaken for a reading.
+ */
+export function Mark({size = 26}: {size?: number}) {
+  return (
+    <svg className="mark" width={size} height={size} viewBox="3 6 26 18" aria-hidden="true" focusable="false">
+      <path d="M9.6 16.5H22.6L20.5 22H11.5Z" className="mark__air" />
+      <path d="M3 21.5 7.5 11l4 11h9L26 8l3 5" className="mark__ridge" />
+      <path d="M9.6 16.5H22.6" className="mark__lid" />
+    </svg>
   );
 }

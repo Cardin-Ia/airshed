@@ -433,7 +433,15 @@ button {
   stroke-width: 1;
 }
 .lid__haze {
-  opacity: 0.32;
+  opacity: 1;
+}
+.lid__far {
+  fill: color-mix(in oklab, var(--color-background-muted) 55%, var(--color-background-body));
+  stroke: color-mix(in oklab, var(--color-text-secondary) 35%, transparent);
+  stroke-width: 1;
+}
+.lid__layer {
+  will-change: transform;
 }
 .lid__line {
   stroke: var(--color-text-primary);
@@ -792,41 +800,6 @@ html {
 }
 
 /* ---- hero ---- */
-.hero {
-  position: relative;
-  min-block-size: 100svh;
-  overflow: hidden;
-  isolation: isolate;
-  display: grid;
-  grid-template-rows: 1fr auto;
-}
-.hero__smog {
-  position: absolute;
-  inset: 0;
-  inline-size: 100%;
-  block-size: 100%;
-  z-index: -1;
-}
-.hero__inner {
-  display: grid;
-  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-  grid-template-rows: auto auto auto 1fr;
-  gap: 1.75rem 3rem;
-  inline-size: 100%;
-  max-inline-size: 100rem;
-  margin-inline: auto;
-  box-sizing: border-box;
-  padding: clamp(6rem, 16vh, 10rem) clamp(1rem, 4vw, 3.5rem) clamp(2rem, 5vh, 3.5rem);
-}
-.hero__meta {
-  grid-column: 1 / -1;
-  margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  color: var(--color-text-secondary);
-  font-size: 0.9375rem;
-}
 .hero__live {
   inline-size: 0.5rem;
   block-size: 0.5rem;
@@ -840,89 +813,8 @@ html {
     box-shadow: 0 0 0 0.5rem transparent;
   }
 }
-.hero__h {
-  grid-column: 1;
-  margin: 0;
-  font-size: clamp(2.75rem, 1.3rem + 4.8vw, 6.5rem);
-  line-height: 0.98;
-  letter-spacing: -0.04em;
-  font-weight: 520;
-  max-inline-size: 13ch;
-  color: var(--color-text-primary);
-}
-.hero__ask {
-  grid-column: 1;
-  display: flex;
-  gap: 0.75rem;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.hero__ask .search {
-  inline-size: min(26rem, 100%);
-}
-.hero__reading {
-  grid-column: 2;
-  grid-row: 2 / 5;
-  align-self: end;
-  justify-self: end;
-  display: grid;
-  gap: 1.25rem;
-}
-.hero__num {
-  font-size: clamp(7rem, 3.5rem + 14vw, 18rem);
-  font-weight: 560;
-  letter-spacing: -0.075em;
-  color: var(--color-text-primary);
-  margin-inline-start: -0.06em;
-}
-.hero__facts {
-  margin: 0;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 0.5rem 1.25rem;
-  font-size: 0.9375rem;
-  max-inline-size: 30rem;
-  padding: 1rem 1.25rem;
-  border-radius: 1rem;
-  background: color-mix(in oklab, var(--color-background-body) 62%, transparent);
-  backdrop-filter: blur(14px) saturate(1.2);
-  border: 1px solid color-mix(in oklab, var(--color-text-primary) 10%, transparent);
-}
-.hero__facts dt {
-  color: var(--color-text-secondary);
-}
-.hero__facts dd {
-  margin: 0;
-  color: var(--color-text-primary);
-}
-.hero__cat {
-  display: inline-block;
-  padding: 0.125rem 0.625rem;
-  border-radius: 1rem;
-  font-weight: 600;
-  font-size: 0.875rem;
-}
 
 /* odometer digits */
-.roll {
-  display: inline-flex;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-.roll__col {
-  display: inline-block;
-  block-size: 1em;
-  overflow: hidden;
-}
-.roll__strip {
-  display: flex;
-  flex-direction: column;
-}
-.roll__strip > span {
-  display: block;
-  block-size: 1em;
-  line-height: 1;
-}
 
 /* words that rise out of a mask */
 .w {
@@ -936,61 +828,6 @@ html {
   display: inline-block;
 }
 
-/* live ticker */
-.ticker {
-  position: relative;
-  overflow: hidden;
-  border-block-start: 1px solid color-mix(in oklab, var(--color-text-primary) 14%, transparent);
-  background: color-mix(in oklab, var(--color-background-body) 35%, transparent);
-  backdrop-filter: blur(6px);
-  mask-image: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent);
-}
-.ticker__track {
-  display: flex;
-  inline-size: max-content;
-  list-style: none;
-  margin: 0;
-  padding: 0.875rem 0;
-  animation: tick 80s linear infinite;
-}
-.ticker:hover .ticker__track,
-.ticker:focus-within .ticker__track {
-  animation-play-state: paused;
-}
-@keyframes tick {
-  to {
-    transform: translateX(-50%);
-  }
-}
-.ticker button {
-  all: unset;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.125rem 1.5rem;
-  cursor: pointer;
-  font-size: 0.9375rem;
-  color: var(--color-text-secondary);
-  border-inline-end: 1px solid color-mix(in oklab, var(--color-text-primary) 12%, transparent);
-  transition: color 200ms var(--ease-out);
-}
-.ticker button:hover {
-  color: var(--color-text-primary);
-}
-.ticker button:focus-visible {
-  outline: 2px solid var(--focus-outline-color);
-  outline-offset: -2px;
-}
-.tick__dot {
-  inline-size: 0.5rem;
-  block-size: 0.5rem;
-  border-radius: 50%;
-}
-.tick__v {
-  color: var(--color-text-primary);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
 
 /* ---- the rising map ---- */
 .mapband {
@@ -1102,15 +939,6 @@ html {
 }
 
 @media (max-width: 72rem) {
-  .hero__inner {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
-  }
-  .hero__reading {
-    grid-column: 1;
-    grid-row: auto;
-    justify-self: start;
-  }
   .nav__links {
     display: none;
   }
@@ -1119,12 +947,8 @@ html {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ticker__track,
   .hero__live {
     animation: none;
-  }
-  .ticker {
-    overflow-x: auto;
   }
   .float--rail {
     transition: none;
@@ -1296,14 +1120,6 @@ html {
   }
 }
 
-.hero__inner {
-  row-gap: 2.25rem;
-}
-.hero__h {
-  max-inline-size: 15ch;
-  letter-spacing: -0.025em;
-  text-wrap: balance;
-}
 .nav__live {
   display: inline-flex;
   align-items: center;
@@ -1682,24 +1498,6 @@ html {
 .explainer {
   position: relative;
 }
-.hero {
-  min-block-size: 92svh;
-}
-.hero__inner {
-  padding-block-start: clamp(4rem, 10vh, 7rem);
-}
-.hero__lead {
-  grid-column: 1;
-  margin: 0;
-  max-inline-size: 30rem;
-  font-size: 1.125rem;
-  color: var(--color-text-secondary);
-}
-.hero__note {
-  grid-column: 1 / -1;
-  font-size: 0.8125rem;
-  color: var(--color-text-secondary) !important;
-}
 
 @media (max-width: 72rem) {
   .nav__live {
@@ -2050,9 +1848,257 @@ html {
   block-size: 0.875rem;
   vertical-align: -0.15em;
   border-radius: 0.1875rem;
-  background: oklch(62% 0.02 70);
-  border: 1px dashed oklch(62% 0.02 70);
+  background: var(--smoke-tone);
+  border: 1px dashed var(--smoke-tone);
 }
 .hchart__axis--end {
   text-anchor: end;
+}
+
+/* =========================================================================================
+   Phase 5: the existing look, named as tokens, and motion only where it helps
+   ========================================================================================= */
+:root {
+  --dur-quick: 90ms; /* follows input: never long enough to lag */
+  --dur-short: 180ms; /* things that open */
+  --display-tracking: -0.035em; /* the tight display type */
+  --digits: tabular-nums; /* every AQI, hour and clock */
+  --smoke-tone: color-mix(in oklab, var(--color-text-secondary) 75%, var(--color-background-body));
+}
+.reading__num,
+.timebar__now,
+.scrub__stamp,
+.nav__live {
+  font-variant-numeric: var(--digits);
+}
+
+/* ---- the mark: valley, lid and trapped air -------------------------------------------- */
+.nav__mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  letter-spacing: var(--display-tracking);
+}
+.mark {
+  flex: none;
+  overflow: visible;
+}
+.mark__ridge {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.mark__lid {
+  stroke: var(--color-accent);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+.mark__air {
+  fill: var(--color-accent);
+  fill-opacity: 0.28;
+}
+
+/* ---- hour scrubber ---------------------------------------------------------------------- */
+.timebar__slider {
+  padding-block-end: 0;
+}
+.scrub {
+  position: relative;
+  display: block;
+  block-size: 3rem;
+  cursor: ew-resize;
+  touch-action: pan-y;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.scrub:focus-visible {
+  box-shadow: 0 0 0 2px var(--color-accent);
+  border-radius: var(--radius-sm, 0.375rem);
+}
+.scrub__ticks {
+  position: absolute;
+  inset: 0.5rem 0 auto 0;
+  block-size: 1.25rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.scrub__tick {
+  position: relative;
+  inline-size: 2px;
+  block-size: 0.5rem;
+  border-radius: 1px;
+  background: var(--color-text-secondary);
+  opacity: 0.35;
+  transform: scaleY(calc(1 + var(--near, 0) * 0.9));
+  transition:
+    transform var(--dur-short) var(--ease-out),
+    opacity var(--dur-short) var(--ease-out);
+}
+.scrub__tick[data-major] {
+  block-size: 0.875rem;
+}
+.scrub__tick[data-past] {
+  background: var(--color-text-primary);
+  opacity: 0.6;
+}
+.scrub__tick[data-live] {
+  background: var(--color-accent);
+  opacity: 1;
+  block-size: 1.125rem;
+}
+.scrub__mark {
+  position: absolute;
+  inset-block-start: 1.25rem;
+  inset-inline-start: 50%;
+  translate: -50% 0;
+  font-size: 0.6875rem;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  transform: scaleY(calc(1 / (1 + var(--near, 0) * 0.9))); /* keep labels unscaled */
+}
+.scrub__pos {
+  position: absolute;
+  inset: 0.5rem 0 auto 0;
+  block-size: 1.25rem;
+  pointer-events: none;
+  transform: translateX(calc(var(--p) * 100%));
+  transition: transform var(--dur-quick) var(--ease-out);
+}
+.scrub[data-scrubbing] .scrub__pos {
+  transition: none; /* under the finger, exact */
+}
+.scrub__thumb {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-background-surface);
+}
+.scrub__stamp {
+  position: absolute;
+  inset-block-end: calc(100% + 0.375rem);
+  inset-inline-start: 0;
+  translate: -50% 0;
+  padding: 0.1875rem 0.5rem;
+  border-radius: var(--radius-sm, 0.375rem);
+  background: var(--color-text-primary);
+  color: var(--color-background-body);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(0.25rem);
+  transition:
+    opacity var(--dur-short) var(--ease-out),
+    transform var(--dur-short) var(--ease-out);
+}
+.scrub[data-scrubbing] .scrub__stamp,
+.scrub:focus-visible .scrub__stamp {
+  opacity: 1;
+  transform: none;
+}
+
+/* ---- Layers: on desktop it opens from the button's corner; phones keep the plain sheet --- */
+@media (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .astryx-popover:has(.layerpop) {
+    transform-origin: top right;
+    animation: layers-open var(--dur-short) var(--ease-out) both;
+  }
+}
+@keyframes layers-open {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(-0.25rem);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scrub__tick,
+  .scrub__pos,
+  .scrub__stamp {
+    transition: none;
+  }
+}
+
+/* ---- the lid story: Fresno context, with grain on its background (not on any data) -------- */
+.explainer {
+  isolation: isolate;
+}
+.explainer::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: var(--grain-opacity, 0.08);
+  /* static film grain, an inline SVG noise tile: no canvas, no animation */
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+:root[data-design='paper'] .explainer::before,
+:root[data-design='relief'] .explainer::before {
+  --grain-opacity: 0.05;
+  filter: invert(1);
+}
+.story__now {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--color-text-secondary);
+  font-variant-numeric: var(--digits);
+}
+.story__now strong {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+.story--still {
+  block-size: auto;
+  display: grid;
+  gap: var(--spacing-6);
+  padding-block: var(--spacing-12, 3rem) var(--spacing-6);
+}
+.story__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--spacing-8);
+  counter-reset: beat;
+}
+.story__list li {
+  display: grid;
+  gap: var(--spacing-2);
+}
+.story--still .story__t {
+  font-size: clamp(1.5rem, 1rem + 2vw, 2.25rem);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lid__layer {
+    transform: none !important;
+  }
+}
+.nav__links a,
+.nav__live {
+  white-space: nowrap;
+}
+.nav__links {
+  gap: var(--spacing-5, 1.25rem);
+}
+@media (max-width: 84rem) {
+  /* the clock moves into the time bar's label; the header keeps the mark, alerts and links */
+  .nav__live {
+    display: none;
+  }
+}
+.scrub__mark--live {
+  inset-inline-start: auto;
+  inset-inline-end: -0.125rem;
+  translate: 0 0;
+  font-weight: 600;
+  color: var(--color-text-accent, var(--color-accent));
 }

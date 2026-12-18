@@ -13,7 +13,7 @@ import {fmt, type Live} from '../lib/useLive';
 import type {PointData, Site} from '../lib/sources';
 import {CAUSES, type TractProps} from '../lib/causes';
 import {ESTIMATE_MAX_KM, mi, provenance, STALE_HOURS, type Assessment, type Obs} from '../lib/trust';
-import {AqiChip, CountUp} from './bits';
+import {AqiChip} from './bits';
 import {AqiStrip, PercentileRow} from './charts';
 import {HistoryPanel} from './History';
 import type {HistoryIndex} from '../lib/data';
@@ -74,7 +74,7 @@ export function PlaceCard({
   const c = category(value);
   const pol = POLLUTANTS.find((p) => p.id === pollutant)!;
   const obsHour = a.kind === 'measured' ? a.obs.t : a.kind === 'estimated' ? a.obsHour : null;
-  const where = provenance(a).replace(/^(Measured|Estimated)( ·)?\s*/, '');
+  const where = provenance(a).replace(/^(Measured|Estimated),?\s*/, '');
 
   return (
     <section className="place" data-open={isOpen || undefined} aria-label={`Air at ${sel.place}`}>
@@ -108,7 +108,8 @@ export function PlaceCard({
             –
           </span>
         ) : (
-          <CountUp value={value} className="reading__num" />
+          // the real number, at once: no count-up from zero
+          <span className="reading__num">{value == null ? '–' : Math.round(value)}</span>
         )}
         <VStack gap={0.5}>
           <Text type="large" weight="medium">

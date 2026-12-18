@@ -17,11 +17,11 @@ import {AIR_CUT, BURDEN_CUT, countyAt, placeName, useStatic, useTracts, type Cau
 import {assess, freshObs, freshReading, lastKnown, provenance} from './lib/trust';
 import {MapView, type LayerState, type MapViewState} from './map/MapView';
 import {Guard} from './components/Guard';
+import {Mark} from './components/bits';
 import {DESIGNS, type DesignId} from './themes';
 import {PlaceCard, type SelectionView} from './components/Inspector';
 import {CountySummary, LayerRail} from './components/LayerRail';
 import {AlertChip, Appearance, RegionMenu, Search, TimeBar} from './components/Chrome';
-import {Hero} from './components/Hero';
 import {ForecastBand, MonitorsBand, OverlapBand, SourcesBand, ValleyBand, type TractRow} from './components/Sections';
 
 const MIN = 60_000;
@@ -189,8 +189,6 @@ export default function App() {
 
   // ---- derived ------------------------------------------------------------
   const inFocus = useCallback((s: Site) => (focus ? inBox(focus.bbox, [s.lng, s.lat]) : true), [focus]);
-  const fresnoGeom = stat.county?.geometry ?? null;
-  const inFresno = useCallback((s: Site) => (fresnoGeom ? inPolygon([s.lng, s.lat], fresnoGeom) : false), [fresnoGeom]);
   const obs = useMemo(() => freshObs(monitors.data, hour, pollutant), [monitors.data, hour, pollutant]);
   const samples = useMemo(() => obs.map((o) => ({lng: o.site.lng, lat: o.site.lat, v: o.value})), [obs]);
 
@@ -278,20 +276,6 @@ export default function App() {
   const fresnoAqi = fresnoNow.kind === 'none' ? null : fresnoNow.value;
   const anchorNow = useMemo(() => assess(anchor, monitors.data, clockHour, 'overall'), [anchor, monitors.data, clockHour]);
   const anchorAqi = anchorNow.kind === 'none' ? null : anchorNow.value;
-  const liveObs = useMemo(() => freshObs(monitors.data, clockHour, 'overall'), [monitors.data, clockHour]);
-  const tickerItems = useMemo(
-    () =>
-      (monitors.data?.sites ?? [])
-        .filter(inFresno)
-        .map((site) => ({site, reading: liveObs.find((o) => o.site.id === site.id)?.reading}))
-        .sort((a, b) => (b.reading?.aqi ?? -1) - (a.reading?.aqi ?? -1)),
-    [monitors.data, liveObs, inFresno],
-  );
-  const worstNow = useMemo(() => {
-    let w: {site: Site; value: number} | null = null;
-    for (const o of liveObs) if (inFresno(o.site) && (!w || o.value > w.value)) w = {site: o.site, value: o.value};
-    return w;
-  }, [liveObs, inFresno]);
   // weather alerts follow the selected place: its preset region, else its own county, else the region in view
   const selCounty = useMemo(() => countyAt(stat.counties, selected), [stat.counties, selected]);
   const selRegion = regionAt(selected, selCounty?.properties.fips);
@@ -318,9 +302,6 @@ export default function App() {
           : layers.cause && tractState.reason === 'zoom'
             ? 'Zoom in to load neighborhood layers for this part of the region.'
             : null;
-  const fw = fresno.data;
-  const fi = fw ? fw.weather.hourly.time.findIndex((t) => t > Date.now()) - 1 : -1;
-  const fresnoMix = fw && fi >= 0 ? fw.weather.hourly.boundary_layer_height[fi] : null;
   const feedStale = lastObserved != null && clock - lastObserved > 3 * HOUR;
 
   // ---- actions --------------------------------------------------------------
@@ -414,6 +395,7 @@ export default function App() {
       <Section variant="section" padding={0} minHeight="100svh">
         <nav className="nav" data-solid aria-label="Main">
           <a className="nav__mark" href="#map" onClick={(e) => (e.preventDefault(), window.scrollTo({top: 0, behavior: 'smooth'}))}>
+            <Mark />
             Airshed
           </a>
           <span className="nav__live" title="Observed: the newest monitor hour. Checked: when this page last asked for it.">
@@ -566,20 +548,8 @@ export default function App() {
         {/* The inversion story is Fresno context: the San Joaquin Valley's bowl, not an explanation for air everywhere */}
         {isFresnoFocus && (
         <section id="lid" className="explainer" aria-label="Fresno context: why the valley holds its air">
-          <Hero
-            design={design}
-            aqi={fresnoAqi}
-            note={provenance(fresnoNow)}
-            hour={lastObserved}
-            worst={worstNow}
-            mixM={fresnoMix}
-            windMph={fw?.weather.current.wind_speed_10m ?? null}
-            windFromDeg={fw?.weather.current.wind_direction_10m ?? null}
-            ticker={tickerItems}
-            onPickSite={pickSite}
-          />
           <section className="bands">
-            <ValleyBand fresno={fresno} measured={fresnoAqi} />
+            <ValleyBand fresno={fresno} measured={fresnoAqi} note={provenance(fresnoNow)} hour={lastObserved} />
           </section>
         </section>
         )}

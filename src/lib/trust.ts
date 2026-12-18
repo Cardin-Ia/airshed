@@ -112,7 +112,7 @@ export const mi = (k: number) => (k < 0.3 ? `${Math.round(k * 3281).toLocaleStri
 /** The one-line provenance used on cards, rows and tooltips. */
 export function provenance(a: Assessment): string {
   if (a.kind === 'measured') return `Measured at ${a.obs.site.name}`;
-  if (a.kind === 'estimated') return `Estimated · nearest monitor ${mi(a.nearestKm)}`;
+  if (a.kind === 'estimated') return `Estimated, nearest monitor ${mi(a.nearestKm)}`;
   if (a.reason === 'coverage') return 'Outside live coverage';
   if (a.reason === 'history') return 'No replay history here';
   if (a.reason === 'far') return 'No nearby measurements';

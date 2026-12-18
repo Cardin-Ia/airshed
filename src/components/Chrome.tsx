@@ -3,7 +3,6 @@ import {Popover} from '@astryxdesign/core/Popover';
 import {IconButton} from '@astryxdesign/core/IconButton';
 import {Icon} from '@astryxdesign/core/Icon';
 import {Button} from '@astryxdesign/core/Button';
-import {Slider} from '@astryxdesign/core/Slider';
 import {DropdownMenu, DropdownMenuRadioGroup, DropdownMenuRadioItem} from '@astryxdesign/core/DropdownMenu';
 import {REGIONS} from '../lib/regions';
 import {Heading, Text} from '@astryxdesign/core/Text';
@@ -183,11 +182,6 @@ export function TimeBar({
   if (hours.length < 2) return null;
   const last = hours.length - 1;
   const isLatest = index === last;
-  const isSmall = typeof window !== 'undefined' && window.matchMedia('(max-width: 40rem)').matches;
-  const marks = hours
-    .map((t, i) => ({t, i}))
-    .filter(({t, i}) => i === 0 || i === last || (!isSmall && /^(12 AM|12 PM)$/.test(fmt.hour(t))))
-    .map(({t, i}) => ({value: i, label: i === last ? 'Now' : i === 0 ? '' : fmt.hour(t) === '12 AM' ? fmt.day(t) : 'Noon'}));
   return (
     <section className="timebar" aria-label="Time">
       <HStack gap={2} vAlign="center">
@@ -208,20 +202,13 @@ export function TimeBar({
           </Text>
         </span>
         <span className="timebar__slider">
-          <Slider
-            label="Hour shown on the map"
-            isLabelHidden
-            min={0}
-            max={last}
-            value={index}
-            marks={marks}
-            valueDisplay="none"
-            formatValue={(i) => fmt.dayHour(hours[i] ?? hours[last])}
-            onChange={(v: number) => {
+          <Scrubber
+            hours={hours}
+            index={index}
+            onChange={(v) => {
               setPlaying(false);
-              setIndex((v as number) === last ? null : (v as number));
+              setIndex(v === last ? null : v);
             }}
-            width="100%"
           />
         </span>
         <Button label="Live" size="sm" variant={isLatest ? 'ghost' : 'secondary'} isDisabled={isLatest} onClick={() => setIndex(null)} />
@@ -335,5 +322,91 @@ export function RegionMenu({value, onChange}: {value: string; onChange: (id: str
         ))}
       </DropdownMenuRadioGroup>
     </DropdownMenu>
+  );
+}
+
+/**
+ * The hour scrubber: one tick per observed hour, a floating timestamp while scrubbing, and Live at
+ * the end. The selected hour changes the moment the pointer or a key moves; only the thumb's drawing
+ * eases (a 90 ms transform), so it can never lag or land on another hour than the one shown.
+ */
+function Scrubber({hours, index, onChange}: {hours: number[]; index: number; onChange: (i: number) => void}) {
+  const track = useRef<HTMLSpanElement>(null);
+  const [isScrubbing, setScrubbing] = useState(false);
+  const hideTimer = useRef(0);
+  const last = hours.length - 1;
+  const at = (clientX: number) => {
+    const r = track.current!.getBoundingClientRect();
+    return Math.max(0, Math.min(last, Math.round(((clientX - r.left) / r.width) * last)));
+  };
+  const flash = () => {
+    setScrubbing(true);
+    window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => setScrubbing(false), 1200);
+  };
+  const key = (e: React.KeyboardEvent) => {
+    const step = {ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -6, PageUp: 6}[e.key];
+    const next = step != null ? index + step : e.key === 'Home' ? 0 : e.key === 'End' ? last : null;
+    if (next == null) return;
+    e.preventDefault();
+    onChange(Math.max(0, Math.min(last, next)));
+    flash();
+  };
+  const p = last ? index / last : 1;
+  const label = index === last ? `Live, ${fmt.hour(hours[last])}` : fmt.dayHour(hours[index]);
+  return (
+    <span
+      ref={track}
+      className="scrub"
+      role="slider"
+      tabIndex={0}
+      aria-label="Hour shown on the map"
+      aria-valuemin={0}
+      aria-valuemax={last}
+      aria-valuenow={index}
+      aria-valuetext={index === last ? `Live, latest hour ${fmt.hour(hours[last])}` : `Replay, ${fmt.dayHour(hours[index])}`}
+      data-scrubbing={isScrubbing || undefined}
+      style={{'--p': p} as React.CSSProperties}
+      onKeyDown={key}
+      onBlur={() => setScrubbing(false)}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        window.clearTimeout(hideTimer.current);
+        setScrubbing(true);
+        onChange(at(e.clientX));
+      }}
+      onPointerMove={(e) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) onChange(at(e.clientX));
+      }}
+      onPointerUp={() => setScrubbing(false)}
+      onPointerCancel={() => setScrubbing(false)}>
+      <span className="scrub__ticks" aria-hidden="true">
+        {hours.map((t, i) => {
+          const h = fmt.hour(t);
+          const major = h === '12 AM' || h === '12 PM';
+          // ticks near the thumb stand taller, so the eye finds the hour under the finger
+          const near = Math.max(0, 1 - Math.abs(i - index) / 3);
+          return (
+            <span
+              key={t}
+              className="scrub__tick"
+              data-major={major || undefined}
+              data-live={i === last || undefined}
+              data-past={i <= index || undefined}
+              style={{'--near': near} as React.CSSProperties}>
+              {i === last ? (
+                <span className="scrub__mark scrub__mark--live">Live</span>
+              ) : (
+                major && <span className="scrub__mark">{h === '12 AM' ? fmt.day(t) : 'Noon'}</span>
+              )}
+            </span>
+          );
+        })}
+      </span>
+      <span className="scrub__pos" aria-hidden="true">
+        <span className="scrub__thumb" />
+        <span className="scrub__stamp">{label}</span>
+      </span>
+    </span>
   );
 }

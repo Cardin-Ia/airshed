@@ -1,4 +1,4 @@
-import {useRef, useState, type ReactNode} from 'react';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {AnimatePresence, motion, useMotionValueEvent, useReducedMotion, useScroll} from 'motion/react';
 import {Button} from '@astryxdesign/core/Button';
 import {VStack, HStack} from '@astryxdesign/core/Layout';
@@ -139,9 +139,28 @@ export function MonitorsBand({monitors, inArea, areaName, onPick}: {monitors: Mo
  * The valley as a scroll story. The figure stays pinned while four short beats pass, and the lid
  * follows the live forecast between them: its height now, the afternoon peak, the fall after dark.
  */
-export function ValleyBand({fresno, measured}: {fresno: Live<PointData>; measured: number | null}) {
+export function ValleyBand({
+  fresno,
+  measured,
+  note,
+  hour,
+}: {
+  fresno: Live<PointData>;
+  measured: number | null;
+  note: string;
+  hour: number | null;
+}) {
   const ref = useRef<HTMLElement>(null);
-  const still = useReducedMotion();
+  const reduced = useReducedMotion();
+  // phones and reduced motion read the same four beats as a plain list beside a still figure
+  const [isNarrow, setNarrow] = useState(() => window.matchMedia('(max-width: 48rem)').matches);
+  useEffect(() => {
+    const m = window.matchMedia('(max-width: 48rem)');
+    const on = () => setNarrow(m.matches);
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, []);
+  const still = reduced || isNarrow;
   const d = fresno.data;
   const now = Date.now();
   const H = d?.weather.hourly;
@@ -196,8 +215,66 @@ export function ValleyBand({fresno, measured}: {fresno: Live<PointData>; measure
   const f = Math.min(1, (seg - beat) / 0.45);
   const mixShown = from == null || to == null ? nowMix : from + (to - from) * (1 - (1 - f) ** 3);
 
+  const cat = category(measured);
+  const intro = (
+    <p className="story__now">
+      {measured == null ? (
+        'Waiting for Fresno’s monitors'
+      ) : (
+        <>
+          Fresno now: <strong>{Math.round(measured)}</strong>, {cat?.name.toLowerCase()}. {note}
+          {hour ? `, observed ${fmt.hour(hour)}` : ''}.
+        </>
+      )}
+    </p>
+  );
+  const caption = (
+    <figcaption>
+      <Text type="supporting" color="secondary">
+        Live mixing height over Fresno, Open-Meteo model. Simplified profile at Fresno's latitude, heights stretched near the ground so a low lid
+        shows. The haze is the color of the air measured in Fresno now.
+      </Text>
+    </figcaption>
+  );
   const start = Math.max(0, i - 6);
   const H24 = H ? {time: H.time.slice(start, start + 54), mix: H.boundary_layer_height.slice(start, start + 54)} : null;
+
+  const after =
+    H24 && H24.time.length > 1 ? (
+      <figure className="story__after">
+        <Heading level={3}>Mixing height, the next two days</Heading>
+        <MixChart time={H24.time} mix={H24.mix} now={now} />
+      </figure>
+    ) : null;
+
+  if (still)
+    return (
+      <>
+        <section id="valley" className="story story--still" aria-labelledby="valley-h">
+          <VStack gap={4}>
+            <h2 id="valley-h" className="story__kicker">
+              Fresno context: why the valley holds its air
+            </h2>
+            {intro}
+          </VStack>
+          <figure className="story__fig">
+            <LidFigure mixM={nowMix} aqi={measured} warmerAloft={warmer} />
+            {caption}
+          </figure>
+          <ol className="story__list">
+            {beats.map((b) => (
+              <li key={b.t}>
+                <p className="story__t">{b.t}</p>
+                <Text type="large" color="secondary" textWrap="pretty">
+                  {b.b}
+                </Text>
+              </li>
+            ))}
+          </ol>
+        </section>
+        {after}
+      </>
+    );
 
   return (
     <>
@@ -205,8 +282,9 @@ export function ValleyBand({fresno, measured}: {fresno: Live<PointData>; measure
       <section className="story__pin">
         <VStack gap={4} maxWidth="34rem">
           <h2 id="valley-h" className="story__kicker">
-            Why the valley holds its air
+            Fresno context: why the valley holds its air
           </h2>
+          {intro}
           <ol className="story__dots" aria-hidden="true">
             {beats.map((_, k) => (
               <li key={k} data-on={k <= beat || undefined} />
@@ -228,22 +306,12 @@ export function ValleyBand({fresno, measured}: {fresno: Live<PointData>; measure
           </AnimatePresence>
         </VStack>
         <figure className="story__fig">
-          <LidFigure mixM={mixShown} aqi={measured} warmerAloft={beat === 1 ? warmer : null} isScrubbed />
-          <figcaption>
-            <Text type="supporting" color="secondary">
-              Live mixing height over Fresno, Open-Meteo model. Simplified profile at Fresno's latitude, heights stretched near the
-              ground so a low lid shows. The haze is the color of the air measured in Fresno now.
-            </Text>
-          </figcaption>
+          <LidFigure mixM={mixShown} aqi={measured} warmerAloft={beat === 1 ? warmer : null} isScrubbed depth={p} />
+          {caption}
         </figure>
       </section>
     </section>
-      {H24 && H24.time.length > 1 && (
-        <figure className="story__after">
-          <Heading level={3}>Mixing height, the next two days</Heading>
-          <MixChart time={H24.time} mix={H24.mix} now={now} />
-        </figure>
-      )}
+      {after}
     </>
   );
 }
