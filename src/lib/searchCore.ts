@@ -11,7 +11,7 @@
 // Public Nominatim is not used: its policy forbids autocomplete.
 
 import {CA_BBOX, inCalifornia, type Hit, type SearchResult} from './searchShared.ts';
-import gazetteer from './gazetteer.json' with {type: 'json'};
+import {places as gazPlaces, zips as gazZips} from './gazetteer.ts';
 
 export {inCalifornia};
 export type {Hit, SearchResult};
@@ -88,7 +88,7 @@ const norm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p
  * prefix. Used when Photon does not answer, so towns and ZIPs still resolve.
  */
 function localPlaces(q: string): Hit[] {
-  const g = gazetteer as unknown as {places: [string, number, number, number][]; zips: [string, number, number, string][]};
+  const g = {places: gazPlaces, zips: gazZips};
   const t = q.trim();
   if (/^\d{3,5}$/.test(t))
     return g.zips
