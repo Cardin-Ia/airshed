@@ -183,7 +183,8 @@ export async function searchPlaces(rawQ: string, opts: {lat: number; lon: number
 /** The request handler shared by the Pages Function and the dev server. */
 export async function handleSearch(url: URL, f: typeof fetch = fetch, env: SearchEnv = {}): Promise<Response> {
   // geocoder answers are passed through, never cached or stored
-  const key = env.ARCGIS_API_KEY || undefined;
+  // pasted keys often carry spaces, a line break or quotes
+  const key = env.ARCGIS_API_KEY?.trim().replace(/^['"]|['"]$/g, '') || undefined;
   // says whether a geocoder key is configured, never the key: "key" with degraded results means Esri refused it
   keyState.refused = null;
   const json = (body: unknown, status = 200) =>
