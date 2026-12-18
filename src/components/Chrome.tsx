@@ -269,7 +269,7 @@ export function Appearance({value, onChange}: {value: DesignId; onChange: (d: De
           <span className="design__blob" />
         </span>
         <span className="chipbtn__label" aria-hidden="true">
-          {current.label}
+          Theme<span className="chipbtn__value">: {current.label}</span>
         </span>
       </button>
     </Popover>

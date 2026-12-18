@@ -1521,7 +1521,8 @@ html {
   .chipbtn__until {
     display: none;
   }
-  .nav .chipbtn[data-design] .chipbtn__label {
+  /* phones: the button reads "Theme"; its accessible name still says which, "Theme: Inversion" */
+  .nav .chipbtn--theme .chipbtn__value {
     display: none;
   }
   .mapband {
@@ -2159,4 +2160,11 @@ html {
   block-size: auto !important;
   min-block-size: 0 !important;
   max-block-size: 70svh;
+}
+.chipbtn--theme .chipbtn__label {
+  font-weight: 500;
+}
+.chipbtn--theme .chipbtn__value {
+  font-weight: 400;
+  color: var(--color-text-secondary);
 }
