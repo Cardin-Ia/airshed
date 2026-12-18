@@ -1,7 +1,6 @@
-import {type ReactNode} from 'react';
-import {motion} from 'motion/react';
+import {useRef, useState, type ReactNode} from 'react';
+import {AnimatePresence, motion, useMotionValueEvent, useReducedMotion, useScroll} from 'motion/react';
 import {Button} from '@astryxdesign/core/Button';
-import {Table, pixel, proportional} from '@astryxdesign/core/Table';
 import {VStack, HStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {category, CATEGORIES} from '../lib/aqi';
@@ -11,37 +10,42 @@ import {CAUSES, type CauseId, type TractProps} from '../lib/causes';
 import type {LngLat} from '../lib/geo';
 import {AqiChip} from './bits';
 import {LidFigure, MixChart, Sparkline} from './charts';
+import {Words} from './Motion';
 import type {SourceStatus} from './LayerRail';
 
-/** A section that rises in once when it scrolls into view (none when motion is reduced). */
+const EASE = [0.22, 1, 0.36, 1] as const;
+
+/** A band: the title rises in word by word, the lead fades up after it. */
 function Band({id, title, lead, children}: {id: string; title: string; lead: ReactNode; children: ReactNode}) {
+  const still = useReducedMotion();
   return (
-    <motion.section
-      id={id}
-      className="band"
-      aria-labelledby={`${id}-h`}
-      initial={{opacity: 0, y: 24}}
-      whileInView={{opacity: 1, y: 0}}
-      viewport={{once: true, margin: '-10% 0px'}}
-      transition={{duration: 0.6, ease: [0.22, 1, 0.36, 1]}}>
-      <VStack gap={5}>
-        <VStack gap={2} maxWidth="44rem">
-          <Heading level={2} id={`${id}-h`} textWrap="balance">
-            {title}
+    <section id={id} className="band" aria-labelledby={`${id}-h`}>
+      <VStack gap={6}>
+        <VStack gap={3} maxWidth="52rem">
+          <Heading level={2} id={`${id}-h`}>
+            <Words text={title} />
           </Heading>
-          <Text type="large" color="secondary" textWrap="pretty">
-            {lead}
-          </Text>
+          <motion.span
+            initial={still ? false : {opacity: 0, y: 14}}
+            whileInView={{opacity: 1, y: 0}}
+            viewport={{once: true}}
+            transition={{duration: 0.7, ease: EASE, delay: 0.25}}>
+            <Text type="large" color="secondary" textWrap="pretty">
+              {lead}
+            </Text>
+          </motion.span>
         </VStack>
         {children}
       </VStack>
-    </motion.section>
+    </section>
   );
 }
 
-type Row = {id: string; site: Site; now: number | null; peak: number | null; series: (number | null)[]; pm25: number | null; ozone: number | null};
+type Row = {site: Site; now: number | null; peak: number | null; series: (number | null)[]; pm25: number | null; ozone: number | null};
 
+/** Every county monitor ranked, each bar growing to its reading as the list arrives. */
 export function MonitorsBand({monitors, inCounty, onPick}: {monitors: Monitors | null; inCounty: (s: Site) => boolean; onPick: (s: Site) => void}) {
+  const still = useReducedMotion();
   const rows: Row[] = (monitors?.sites ?? [])
     .filter(inCounty)
     .map((site) => {
@@ -49,115 +53,192 @@ export function MonitorsBand({monitors, inCounty, onPick}: {monitors: Monitors |
       const lastT = [...monitors!.hours].reverse().find((h) => site.readings.get(h)?.aqi != null);
       const last = lastT ? site.readings.get(lastT) : undefined;
       const known = series.filter((v): v is number => v != null);
-      return {
-        id: site.id,
-        site,
-        now: last?.aqi ?? null,
-        peak: known.length ? Math.max(...known) : null,
-        series,
-        pm25: last?.pm25 ?? null,
-        ozone: last?.ozone ?? null,
+      // the newest hour often arrives as an AQI first; concentrations follow, so take the latest one present
+      const latestOf = (k: 'pm25' | 'ozone') => {
+        for (let j = monitors!.hours.length - 1; j >= 0; j--) {
+          const v = site.readings.get(monitors!.hours[j])?.[k];
+          if (v != null) return v;
+        }
+        return null;
       };
+      return {site, now: last?.aqi ?? null, peak: known.length ? Math.max(...known) : null, series, pm25: latestOf('pm25'), ozone: latestOf('ozone')};
     })
     .sort((a, b) => (b.now ?? -1) - (a.now ?? -1));
   const worst = rows[0];
+  const max = Math.max(150, ...rows.map((r) => r.peak ?? 0));
   return (
     <Band
       id="monitors"
-      title="Every monitor in the county, the last 26 hours"
+      title="Every monitor in the county, ranked right now"
       lead={
         worst?.now != null ? (
           <>
-            {worst.site.name} reads {Math.round(worst.now)} now, {category(worst.now)?.name.toLowerCase()}. Pick a row to see
-            it on the map.
+            {worst.site.name} reads {Math.round(worst.now)}, {category(worst.now)?.name.toLowerCase()}. Each bar is the reading now;
+            the thin mark is its peak in the last 26 hours. Pick a monitor to fly to it.
           </>
         ) : (
           'Readings arrive hourly from the air district, the state and federal agencies.'
         )
       }>
-      <section className="scroll" aria-label="Monitor readings, scroll sideways on small screens">
-      <Table<Row>
-        data={rows}
-        idKey="id"
-        density="balanced"
-        hasHover
-        columns={[
-          {key: 'now', header: 'Now', width: pixel(72), renderCell: (r) => <AqiChip value={r.now} />},
-          {
-            key: 'site',
-            header: 'Monitor',
-            width: proportional(1, {minWidth: 180}),
-            renderCell: (r) => (
-              <button type="button" className="rowlink" onClick={() => onPick(r.site)}>
-                <Text type="body" weight="medium" display="block">
-                  {r.site.name}
-                </Text>
-                <Text type="supporting" color="secondary" display="block">
-                  {r.site.agency}
-                </Text>
+      <ol className="board">
+        {rows.map((r, i) => {
+          const c = category(r.now);
+          return (
+            <motion.li
+              key={r.site.id}
+              initial={still ? false : {opacity: 0, y: 18}}
+              whileInView={{opacity: 1, y: 0}}
+              viewport={{once: true, margin: '-5% 0px'}}
+              transition={{duration: 0.55, ease: EASE, delay: Math.min(i, 10) * 0.045}}>
+              <button type="button" className="board__row" onClick={() => onPick(r.site)}>
+                <span className="board__rank">{i + 1}</span>
+                <span className="board__name">
+                  <Text type="body" weight="medium" display="block">
+                    {r.site.name}
+                  </Text>
+                  <Text type="supporting" color="secondary" display="block">
+                    {r.site.agency}
+                  </Text>
+                </span>
+                <span className="board__bar" aria-hidden="true">
+                  <motion.span
+                    className="board__fill"
+                    style={{background: c?.color}}
+                    initial={still ? false : {scaleX: 0}}
+                    whileInView={{scaleX: (r.now ?? 0) / max}}
+                    viewport={{once: true}}
+                    transition={{duration: 1.1, ease: EASE, delay: 0.15 + Math.min(i, 10) * 0.05}}
+                  />
+                  {r.peak != null && <span className="board__peak" style={{insetInlineStart: `${(r.peak / max) * 100}%`}} />}
+                </span>
+                <span className="board__v" style={c ? {color: c.color} : undefined}>
+                  {r.now == null ? '–' : Math.round(r.now)}
+                </span>
+                <span className="board__spark">
+                  <Sparkline values={r.series} label={`${r.site.name}, last 26 hours, peak ${r.peak ?? 'unknown'}`} />
+                </span>
+                <span className="board__detail">
+                  {[r.pm25 != null ? `PM2.5 ${r.pm25} µg/m³` : null, r.ozone != null ? `ozone ${r.ozone} ppb` : null].filter(Boolean).join(', ') || 'AQI only'}
+                </span>
               </button>
-            ),
-          },
-          {
-            key: 'series',
-            header: 'Last 26 hours',
-            width: pixel(150),
-            renderCell: (r) => <Sparkline values={r.series} label={`${r.site.name}, AQI over the last 26 hours, peak ${r.peak ?? 'unknown'}`} />,
-          },
-          {key: 'peak', header: 'Peak', width: pixel(72), align: 'end', renderCell: (r) => <Text hasTabularNumbers>{r.peak == null ? '–' : Math.round(r.peak)}</Text>},
-          {key: 'pm25', header: 'PM2.5 µg/m³', width: pixel(110), align: 'end', renderCell: (r) => <Text hasTabularNumbers>{r.pm25 ?? '–'}</Text>},
-          {key: 'ozone', header: 'Ozone ppb', width: pixel(100), align: 'end', renderCell: (r) => <Text hasTabularNumbers>{r.ozone ?? '–'}</Text>},
-        ]}
-      />
-      </section>
+            </motion.li>
+          );
+        })}
+      </ol>
     </Band>
   );
 }
 
+/**
+ * The valley as a scroll story. The figure stays pinned while four short beats pass, and the lid
+ * follows the live forecast between them: its height now, the afternoon peak, the fall after dark.
+ */
 export function ValleyBand({fresno, measured}: {fresno: Live<PointData>; measured: number | null}) {
+  const ref = useRef<HTMLElement>(null);
+  const still = useReducedMotion();
   const d = fresno.data;
   const now = Date.now();
-  const i = d ? d.weather.hourly.time.findIndex((t) => t > now) - 1 : -1;
-  const mix = d && i >= 0 ? d.weather.hourly.boundary_layer_height[i] : null;
-  const warmer = d && i >= 0 ? d.weather.hourly.temperature_850hPa[i] - d.weather.hourly.temperature_2m[i] : null;
-  const aqi = measured ?? d?.air.current.us_aqi ?? null;
-  const from = Math.max(0, i - 6);
-  const time = d ? d.weather.hourly.time.slice(from, from + 54) : [];
-  const mixSeries = d ? d.weather.hourly.boundary_layer_height.slice(from, from + 54) : [];
-  const ft = mix != null && Number.isFinite(mix) ? Math.round((mix * 3.281) / 10) * 10 : null;
+  const H = d?.weather.hourly;
+  const i = H ? H.time.findIndex((t) => t > now) - 1 : -1;
+  const nowMix = H && i >= 0 ? H.boundary_layer_height[i] : null;
+  const warmer = H && i >= 0 ? H.temperature_850hPa[i] - H.temperature_2m[i] : null;
+  // the next peak, then the low that follows it
+  let peakI = -1;
+  let lowI = -1;
+  if (H && i >= 0) {
+    for (let k = i; k < Math.min(H.time.length, i + 30); k++)
+      if (peakI < 0 || H.boundary_layer_height[k] > H.boundary_layer_height[peakI]) peakI = k;
+    for (let k = peakI; k < Math.min(H.time.length, peakI + 14); k++)
+      if (lowI < 0 || H.boundary_layer_height[k] < H.boundary_layer_height[lowI]) lowI = k;
+  }
+  const ftOf = (m: number | null | undefined) => (m == null || !Number.isFinite(m) ? null : Math.round((m * 3.281) / 10) * 10);
+  const nowFt = ftOf(nowMix);
+  const peakFt = H && peakI >= 0 ? ftOf(H.boundary_layer_height[peakI]) : null;
+  const lowFt = H && lowI >= 0 ? ftOf(H.boundary_layer_height[lowI]) : null;
+  const keyM = [nowMix, nowMix, H && peakI >= 0 ? H.boundary_layer_height[peakI] : nowMix, H && lowI >= 0 ? H.boundary_layer_height[lowI] : nowMix];
+
+  const beats = [
+    {
+      t: 'Mountains wall the valley on three sides.',
+      b: 'The Coast Range to the west, the Sierra Nevada to the east, the Tehachapis to the south. Air that settles here has few ways out.',
+    },
+    {
+      t: nowFt != null ? `Right now the lid sits ${nowFt.toLocaleString()} ft up.` : 'On calm nights a lid of warm air settles on top.',
+      b:
+        warmer != null && warmer > 0
+          ? `Air a mile up is ${Math.round(warmer)}°F warmer than the ground. Warm air over cold air does not mix, so smoke, exhaust and dust stay at breathing height.`
+          : 'Warm air over cold air does not mix, so smoke, exhaust and dust stay at breathing height.',
+    },
+    {
+      t: peakFt != null && H ? `By ${fmt.dayHour(H.time[peakI])} it lifts to ${peakFt.toLocaleString()} ft.` : 'Afternoon sun lifts the lid.',
+      b: 'The sun warms the ground, the ground warms the air, and the polluted layer can finally stir upward and thin out.',
+    },
+    {
+      t: lowFt != null && H ? `After dark it falls back to ${lowFt.toLocaleString()} ft.` : 'After dark it falls again.',
+      b: 'The ground cools, the lid drops, and the day’s pollution settles back over the neighborhoods. That is why winter mornings are often the worst.',
+    },
+  ];
+
+  const [p, setP] = useState(0);
+  const {scrollYProgress} = useScroll({target: ref, offset: ['start start', 'end end']});
+  useMotionValueEvent(scrollYProgress, 'change', (v) => setP(v));
+  const beat = Math.min(3, Math.floor(p * 4.0001));
+  // each beat shows its own height; the lid travels there in the first part of the beat
+  const seg = Math.min(3.999, p * 4);
+  const from = keyM[Math.max(0, beat - 1)];
+  const to = keyM[beat];
+  const f = Math.min(1, (seg - beat) / 0.45);
+  const mixShown = from == null || to == null ? nowMix : from + (to - from) * (1 - (1 - f) ** 3);
+
+  const start = Math.max(0, i - 6);
+  const H24 = H ? {time: H.time.slice(start, start + 54), mix: H.boundary_layer_height.slice(start, start + 54)} : null;
+
   return (
-    <Band
-      id="valley"
-      title="Why the valley holds its air"
-      lead={
-        <>
-          Mountains wall the valley on three sides. On calm winter nights a layer of warmer air settles on top like a lid, and
-          smoke, exhaust and dust stay at breathing height until wind or rain breaks it.
-          {ft != null && <> Over Fresno the lid sits about {ft.toLocaleString()} feet up right now.</>}
-        </>
-      }>
-      <figure className="valley">
-        <LidFigure mixM={mix} aqi={aqi} warmerAloft={warmer} />
-        <figcaption>
-          <Text type="supporting" color="secondary">
-            Simplified profile across the county at Fresno's latitude. Heights are stretched near the ground so a low lid shows. The haze takes the color of the air
-            measured in Fresno right now.
-          </Text>
-        </figcaption>
-      </figure>
-      {time.length > 1 && (
-        <figure className="valley">
-          <Heading level={3}>Mixing height, the next two days</Heading>
-          <MixChart time={time} mix={mixSeries} now={now} />
+    <>
+    <section id="valley" className="story" ref={ref} aria-labelledby="valley-h">
+      <section className="story__pin">
+        <VStack gap={4} maxWidth="34rem">
+          <h2 id="valley-h" className="story__kicker">
+            Why the valley holds its air
+          </h2>
+          <ol className="story__dots" aria-hidden="true">
+            {beats.map((_, k) => (
+              <li key={k} data-on={k <= beat || undefined} />
+            ))}
+          </ol>
+          <AnimatePresence mode="wait">
+            <motion.section
+              key={beat}
+              className="story__beat"
+              initial={still ? false : {opacity: 0, y: 28, filter: 'blur(6px)'}}
+              animate={{opacity: 1, y: 0, filter: 'blur(0px)'}}
+              exit={still ? undefined : {opacity: 0, y: -18, filter: 'blur(4px)'}}
+              transition={{duration: 0.5, ease: EASE}}>
+              <p className="story__t">{beats[beat].t}</p>
+              <Text type="large" color="secondary" textWrap="pretty">
+                {beats[beat].b}
+              </Text>
+            </motion.section>
+          </AnimatePresence>
+        </VStack>
+        <figure className="story__fig">
+          <LidFigure mixM={mixShown} aqi={measured} warmerAloft={beat === 1 ? warmer : null} isScrubbed />
           <figcaption>
             <Text type="supporting" color="secondary">
-              How high the air near the ground can stir, from the Open-Meteo weather model. It climbs each afternoon and
-              collapses after dark, which is why mornings are often the worst.
+              Live mixing height over Fresno, Open-Meteo model. Simplified profile at Fresno's latitude, heights stretched near the
+              ground so a low lid shows. The haze is the color of the air measured in Fresno now.
             </Text>
           </figcaption>
         </figure>
+      </section>
+    </section>
+      {H24 && H24.time.length > 1 && (
+        <figure className="story__after">
+          <Heading level={3}>Mixing height, the next two days</Heading>
+          <MixChart time={H24.time} mix={H24.mix} now={now} />
+        </figure>
       )}
-    </Band>
+    </>
   );
 }
 
@@ -175,14 +256,15 @@ export function OverlapBand({
   onShow: (h: Hotspot) => void;
 }) {
   const cz = CAUSES.find((c) => c.id === cause)!;
+  const still = useReducedMotion();
   return (
     <Band
       id="overlap"
-      title="Where today's air meets a long-run burden"
+      title="Where today's air meets an old burden"
       lead={
         <>
-          The tracts below combine the live estimate with how heavily each neighborhood carries {cz.label.toLowerCase()}, compared
-          with the rest of California. These places get bad air on top of an old load.
+          These neighborhoods breathe bad air today on top of a heavy long-run load of {cz.label.toLowerCase()}, compared with the rest of
+          California. Switch the burden to see who carries what.
         </>
       }>
       <HStack gap={1} wrap="wrap" as="nav" aria-label="Burden to compare">
@@ -193,11 +275,11 @@ export function OverlapBand({
       <ol className="hot">
         {hotspots.map((h, i) => (
           <motion.li
-            key={h.tract.tract}
-            layout
-            initial={{opacity: 0, x: -8}}
+            key={`${cause}-${h.tract.tract}`}
+            initial={still ? false : {opacity: 0, x: -14}}
             animate={{opacity: 1, x: 0}}
-            transition={{delay: i * 0.04, duration: 0.3}}>
+            transition={{delay: i * 0.045, duration: 0.45, ease: EASE}}>
+            <span className="hot__rank">{i + 1}</span>
             <AqiChip value={h.air} />
             <span className="hot__name">
               <Text type="body" weight="medium" display="block">
@@ -209,17 +291,19 @@ export function OverlapBand({
               </Text>
             </span>
             <span className="hot__bar" aria-label={`${cz.label}: ${Math.round(h.tract[cause] ?? 0)}th percentile`}>
-              <span style={{inlineSize: `${h.tract[cause] ?? 0}%`}} />
+              <motion.span
+                initial={still ? false : {scaleX: 0}}
+                animate={{scaleX: (h.tract[cause] ?? 0) / 100}}
+                transition={{duration: 0.9, ease: EASE, delay: 0.1 + i * 0.045}}
+              />
             </span>
-            <Text hasTabularNumbers weight="medium">
-              {Math.round(h.tract[cause] ?? 0)}
-            </Text>
-            <Button label="Show" size="sm" variant="ghost" onClick={() => onShow(h)} />
+            <span className="hot__pct">{Math.round(h.tract[cause] ?? 0)}</span>
+            <Button label="Show on map" size="sm" variant="ghost" onClick={() => onShow(h)} />
           </motion.li>
         ))}
       </ol>
       <Text type="supporting" color="secondary">
-        Ranked by live estimate multiplied by the percentile. Percentiles come from CalEnviroScreen 4.0 (2021).
+        Ranked by today's estimate multiplied by the burden percentile. Percentiles from CalEnviroScreen 4.0 (2021).
       </Text>
     </Band>
   );
@@ -227,10 +311,7 @@ export function OverlapBand({
 
 export function SourcesBand({sources}: {sources: (SourceStatus & {what: string; href: string; every: string})[]}) {
   return (
-    <Band
-      id="sources"
-      title="Where every number comes from"
-      lead="Your browser pulls each source directly, on its own schedule. Nothing here is typed in by hand.">
+    <Band id="sources" title="Where every number comes from" lead="Your browser pulls each source directly, on its own schedule. Nothing here is typed in by hand.">
       <ul className="sources">
         {sources.map((s) => (
           <li key={s.name}>
@@ -243,19 +324,96 @@ export function SourcesBand({sources}: {sources: (SourceStatus & {what: string; 
               {s.what}
             </Text>
             <Text type="supporting" display="block">
-              {s.every}.{' '}
-              {s.error ? `Last try failed: ${s.error}` : s.updatedAt ? `Updated ${fmt.clock(s.updatedAt)}.` : 'Loading.'}
+              {s.every}. {s.error ? `Last try failed: ${s.error}` : s.updatedAt ? `Updated ${fmt.clock(s.updatedAt)}.` : 'Loading.'}
             </Text>
           </li>
         ))}
       </ul>
       <VStack gap={1} maxWidth="44rem">
         <Text type="supporting" color="secondary">
-          The estimate between monitors is inverse-distance weighting: closer monitors count more. It fills gaps, it does not
-          measure them. Low-cost sensors such as PurpleAir would add street-level detail but need a key, so they are not
-          included. Colors follow the EPA scale: {CATEGORIES.map((c) => c.name.toLowerCase()).join(', ')}.
+          The estimate between monitors is inverse-distance weighting: closer monitors count more. It fills gaps, it does not measure
+          them. Low-cost sensors such as PurpleAir would add street-level detail but need a key, so they are not included. Colors follow
+          the EPA scale: {CATEGORIES.map((c) => c.name.toLowerCase()).join(', ')}.
         </Text>
       </VStack>
+    </Band>
+  );
+}
+
+/** The next four days from the model, one column a day: the peak set large, the hours as bars. */
+export function ForecastBand({fresno, measured}: {fresno: Live<PointData>; measured: number | null}) {
+  const still = useReducedMotion();
+  const A = fresno.data?.air;
+  if (!A) return null;
+  const dayKey = (t: number) => new Intl.DateTimeFormat('en-CA', {timeZone: 'America/Los_Angeles'}).format(t);
+  const today = dayKey(Date.now());
+  const days: {key: string; label: string; hours: {t: number; v: number}[]}[] = [];
+  A.hourly.time.forEach((t, k) => {
+    const key = dayKey(t);
+    // today starts at the current hour: the question is what is still to come
+    if (key < today || t < Date.now() - 3600e3) return;
+    let d = days.find((x) => x.key === key);
+    if (!d) {
+      if (days.length === 4) return;
+      d = {key, label: key === today ? 'Today' : fmt.day(t), hours: []};
+      days.push(d);
+    }
+    d.hours.push({t, v: A.hourly.us_aqi[k]});
+  });
+  const modelNow = A.current.us_aqi;
+  const gap = measured != null && Number.isFinite(modelNow) ? Math.round(measured - modelNow) : null;
+  return (
+    <Band
+      id="forecast"
+      title="Will it clear? The next four days"
+      lead={
+        <>
+          The air-quality model's outlook for Fresno.{' '}
+          {gap != null && Math.abs(gap) >= 10
+            ? `Right now it reads ${Math.round(modelNow)} while the monitors measure ${Math.round(measured!)}, so read it for the trend, not the exact number.`
+            : 'Right now it agrees closely with the monitors.'}
+        </>
+      }>
+      <ol className="fc">
+        {days.map((d, i) => {
+          const vals = d.hours.map((h) => h.v).filter(Number.isFinite);
+          const peak = vals.length ? Math.max(...vals) : null;
+          const peakAt = d.hours.find((h) => h.v === peak);
+          const c = category(peak);
+          return (
+            <motion.li
+              key={d.key}
+              initial={still ? false : {opacity: 0, y: 24}}
+              whileInView={{opacity: 1, y: 0}}
+              viewport={{once: true}}
+              transition={{duration: 0.6, ease: EASE, delay: i * 0.08}}>
+              <span className="fc__day">{d.label}</span>
+              <span className="fc__peak" style={c ? {color: c.color} : undefined}>
+                {peak == null ? '–' : Math.round(peak)}
+              </span>
+              <span className="fc__cat">
+                {c ? c.name : 'No forecast'}
+                {peakAt ? `, peak ${fmt.hour(peakAt.t)}` : ''}
+              </span>
+              <span className="fc__bars" aria-hidden="true">
+                {d.hours.map((h, k) => (
+                  <motion.span
+                    key={h.t}
+                    style={{blockSize: `${Math.max(4, (h.v / 160) * 100)}%`, background: category(h.v)?.color}}
+                    initial={still ? false : {scaleY: 0}}
+                    whileInView={{scaleY: 1}}
+                    viewport={{once: true}}
+                    transition={{duration: 0.6, ease: EASE, delay: 0.2 + i * 0.08 + k * 0.012}}
+                  />
+                ))}
+              </span>
+            </motion.li>
+          );
+        })}
+      </ol>
+      <Text type="supporting" color="secondary">
+        Copernicus CAMS model via Open-Meteo, US AQI by hour. Bars run midnight to midnight.
+      </Text>
     </Band>
   );
 }

@@ -122,7 +122,7 @@ export function MapView(p: Props) {
       attributionControl: {compact: true},
       cooperativeGestures: false,
     });
-    map.addControl(new maplibregl.NavigationControl({visualizePitch: true}), 'top-right');
+    map.addControl(new maplibregl.NavigationControl({visualizePitch: true}), 'bottom-left');
     map.addControl(new maplibregl.ScaleControl({unit: 'imperial'}), 'bottom-right');
     map.on('style.load', () => {
       decorate(map, latest.current.design);
@@ -263,7 +263,7 @@ export function MapView(p: Props) {
     map.setPaintProperty('surface', 'raster-opacity', L.surfaceOpacity);
     vis('contours-fill', L.contours && !L.overlap);
     vis('contours-line', L.contours && !L.overlap);
-    for (const id of ['monitors', 'monitors-label']) vis(id, L.monitors);
+    for (const id of ['monitors', 'monitors-label', 'monitors-pulse']) vis(id, L.monitors);
     vis('fires', L.fires);
     vis('fires-label', L.fires);
     const ink = cssToRgb(MAP_LOOK[p.design].ink);
@@ -286,6 +286,26 @@ export function MapView(p: Props) {
       vis('tracts-line', false);
     }
   }, [ready, p.layers, p.design]);
+
+  // ---- the pulse on unhealthy monitors --------------------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready || prefersStill()) return;
+    let raf = 0;
+    const t0 = performance.now();
+    const tick = (now: number) => {
+      const k = ((now - t0) / 2200) % 1;
+      if (map.getLayer('monitors-pulse')) {
+        const z = map.getZoom();
+        const base = z < 9 ? 8 : 12;
+        map.setPaintProperty('monitors-pulse', 'circle-radius', base + k * 22);
+        map.setPaintProperty('monitors-pulse', 'circle-stroke-opacity', 0.75 * (1 - k));
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [ready]);
 
   // ---- wind -----------------------------------------------------------------
   useEffect(() => {
@@ -424,6 +444,11 @@ function decorate(map: maplibregl.Map, design: DesignId) {
   map.addLayer({id: 'fires-label', type: 'symbol', source: 'fires', layout: {
     'text-field': ['concat', ['get', 'IncidentName'], ' fire'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, 1.3], 'text-anchor': 'top',
   }, paint: {'text-color': ink, 'text-halo-color': halo, 'text-halo-width': 1.5}});
+  // a slow ring around monitors over 100: the places to look at first
+  map.addLayer({id: 'monitors-pulse', type: 'circle', source: 'monitors', filter: ['>', ['get', 'aqi'], 100], paint: {
+    'circle-radius': 14, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-width': 2,
+    'circle-stroke-color': aqiStepExpression(['get', 'aqi']), 'circle-stroke-opacity': 0.6,
+  }});
   map.addLayer({id: 'monitors', type: 'circle', source: 'monitors', paint: {
     'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 6, 9, 11, 13, 15],
     'circle-color': ['case', ['<', ['get', 'aqi'], 0], cssToRgb(look.ink, 0.25), aqiStepExpression(['get', 'aqi'])],

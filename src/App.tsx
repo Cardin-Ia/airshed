@@ -1,8 +1,8 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
+import {AnimatePresence, motion, useReducedMotion, useScroll, useTransform} from 'motion/react';
 import {flushSync} from 'react-dom';
 import {Theme} from '@astryxdesign/core/theme';
-import {Layout, LayoutContent, LayoutPanel, HStack, VStack} from '@astryxdesign/core/Layout';
-import {ResizeHandle, useResizable} from '@astryxdesign/core/Resizable';
+import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Section} from '@astryxdesign/core/Section';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
@@ -27,8 +27,9 @@ import {BIVARIATE, classify} from './map/bivariate';
 import {DESIGNS, type DesignId} from './themes';
 import {Inspector, PinCard, type SelectionView} from './components/Inspector';
 import {CountySummary, LayerRail} from './components/LayerRail';
-import {DesignSwitch, Search, TimeBar} from './components/Chrome';
-import {MonitorsBand, OverlapBand, SourcesBand, ValleyBand, type Hotspot} from './components/Sections';
+import {DesignSwitch, TimeBar} from './components/Chrome';
+import {Hero} from './components/Hero';
+import {ForecastBand, MonitorsBand, OverlapBand, SourcesBand, ValleyBand, type Hotspot} from './components/Sections';
 
 const MIN = 60_000;
 const DEFAULT_LAYERS: LayerState = {
@@ -93,8 +94,7 @@ export default function App() {
   const [overlapCause, setOverlapCause] = useState<CauseId>('dieselP');
   const narrow = useNarrow();
   const toast = useToast();
-  const rail = useResizable({defaultSize: 320, minSize: 288, maxSize: 400});
-  const inspector = useResizable({defaultSize: 380, minSize: 320, maxSize: 480});
+  const [railOpen, setRailOpen] = useState(true);
 
   const setLayers = useCallback((fn: (l: LayerState) => LayerState) => setLayersRaw((l) => fn(l)), []);
   useEffect(() => save('fa:layers', layers), [layers]);
@@ -301,94 +301,101 @@ export default function App() {
     </VStack>
   );
 
+  const lastHour = last >= 0 ? hours[last] : null;
+  const latestOverall = useMemo(() => {
+    if (!monitors.data || lastHour == null) return [];
+    return monitors.data.sites.flatMap((s) => {
+      const v = readingValue(readingAt(s, lastHour), 'overall');
+      return v == null ? [] : [{lng: s.lng, lat: s.lat, v}];
+    });
+  }, [monitors.data, lastHour]);
+  const fresnoAqi = latestOverall.length ? idw(FRESNO_CITY[0], FRESNO_CITY[1], latestOverall) : null;
+  const tickerItems = useMemo(
+    () =>
+      (monitors.data?.sites ?? [])
+        .filter(inCounty)
+        .map((site) => ({site, reading: lastHour == null ? undefined : readingAt(site, lastHour)}))
+        .sort((a, b) => (b.reading?.aqi ?? -1) - (a.reading?.aqi ?? -1)),
+    [monitors.data, lastHour, inCounty],
+  );
+  const fw = fresno.data;
+  const fi = fw ? fw.weather.hourly.time.findIndex((t) => t > Date.now()) - 1 : -1;
+  const fresnoMix = fw && fi >= 0 ? fw.weather.hourly.boundary_layer_height[fi] : null;
+  const worstNow = useMemo(() => {
+    let w: {site: Site; value: number} | null = null;
+    for (const {site, reading} of tickerItems) if (reading?.aqi != null && (!w || reading.aqi > w.value)) w = {site, value: reading.aqi};
+    return w;
+  }, [tickerItems]);
+
   return (
     <Theme theme={theme.theme} mode={theme.mode}>
       <Section variant="section" padding={0} minHeight="100svh">
-        <section className="screen" aria-label="Live map">
-        <header className="top">
-          <HStack gap={3} vAlign="center" hAlign="between" wrap="wrap" paddingInline={4} paddingBlock={2}>
-            <HStack gap={3} vAlign="center">
-              <Heading level={1} className="wordmark">
-                Airshed
-              </Heading>
-              <Text type="supporting" color="secondary">
-                {monitors.updatedAt ? `Fresno County, live, checked ${fmt.clock(monitors.updatedAt)}` : 'Fresno County, connecting'}
-              </Text>
-            </HStack>
-            <HStack gap={3} vAlign="center" className="top__tools">
-              <Search
-                onPick={(p) => {
-                  pick(p.at);
-                  setFlight({at: p.at, zoom: 12, nonce: Date.now()});
-                }}
-              />
-              <DesignSwitch value={design} onChange={switchDesign} />
-            </HStack>
-          </HStack>
-          {alertList.length > 0 && (
-            <ul className="alerts" aria-label="Weather alerts for Fresno County">
-              {alertList.map((a) => (
-                <li key={a.id}>
-                  <Text weight="medium">{a.event}</Text>
-                  <Text color="secondary">{a.ends ? ` until ${fmt.dayHour(Date.parse(a.ends))}` : ''}. National Weather Service.</Text>
-                </li>
-              ))}
-            </ul>
-          )}
-        </header>
+        <Nav design={design} onDesign={switchDesign} live={lastHour} />
+        <Hero
+          design={design}
+          aqi={fresnoAqi}
+          hour={lastHour}
+          worst={worstNow}
+          mixM={fresnoMix}
+          windMph={fw?.weather.current.wind_speed_10m ?? null}
+          windFromDeg={fw?.weather.current.wind_direction_10m ?? null}
+          ticker={tickerItems}
+          onPickPlace={(p) => {
+            pick(p.at);
+            setFlight({at: p.at, zoom: 12, nonce: Date.now()});
+            document.getElementById('map')?.scrollIntoView({behavior: 'smooth'});
+          }}
+          onPickSite={pickSite}
+        />
 
-        {narrow ? (
-          <main id="app">
-            <section className="stage stage--narrow">
-              {map}
-              {timebar}
-            </section>
-            <VStack gap={5} padding={4}>
-              {summaryEl}
-              {inspectorEl}
-              {railEl}
-            </VStack>
-          </main>
-        ) : (
-          <main id="app" className="shell">
-            <Layout
-              height="fill"
-              padding={0}
-              start={
-                <>
-                  <LayoutPanel resizable={rail.props} hasDivider padding={4} label="Map layers">
-                    <VStack gap={5}>
-                      {summaryEl}
-                      {railEl}
-                    </VStack>
-                  </LayoutPanel>
-                  <ResizeHandle resizable={rail.props} isAlwaysVisible={false} pillPlacement="center" label="Resize layers panel" />
-                </>
-              }
-              content={
-                <LayoutContent padding={0} isScrollable={false} label="Map">
-                  <section className="stage">
-                    {map}
-                    {timebar}
-                  </section>
-                </LayoutContent>
-              }
-              end={
-                <>
-                  <ResizeHandle resizable={inspector.props} isReversed isAlwaysVisible={false} pillPlacement="center" label="Resize place panel" />
-                  <LayoutPanel resizable={inspector.props} hasDivider padding={4} isScrollable label="Selected place">
+        <MapStage narrow={narrow}>
+          {map}
+          {alertList[0] && (
+            <p className="mapalert">
+              <strong>{alertList[0].event}</strong>
+              {alertList[0].ends ? ` until ${fmt.dayHour(Date.parse(alertList[0].ends))}` : ''}, National Weather Service
+            </p>
+          )}
+          {!narrow && (
+            <>
+              <aside className="float float--rail" data-open={railOpen || undefined} aria-label="Map layers">
+                <VStack gap={5}>
+                  {summaryEl}
+                  {railEl}
+                </VStack>
+              </aside>
+              <button type="button" className="railtoggle" aria-expanded={railOpen} onClick={() => setRailOpen((o) => !o)}>
+                {railOpen ? 'Hide layers' : 'Layers'}
+              </button>
+              <AnimatePresence>
+                {sel && (
+                  <motion.aside
+                    className="float float--insp"
+                    aria-label="Selected place"
+                    initial={{opacity: 0, x: 24}}
+                    animate={{opacity: 1, x: 0}}
+                    exit={{opacity: 0, x: 24}}
+                    transition={{duration: 0.4, ease: [0.22, 1, 0.36, 1]}}>
                     {inspectorEl}
-                  </LayoutPanel>
-                </>
-              }
-            />
-          </main>
+                  </motion.aside>
+                )}
+              </AnimatePresence>
+            </>
+          )}
+          {timebar}
+        </MapStage>
+        {narrow && (
+          <VStack gap={5} padding={4}>
+            {summaryEl}
+            {inspectorEl}
+            {railEl}
+          </VStack>
         )}
-        </section>
 
         <article className="bands">
           <MonitorsBand monitors={monitors.data} inCounty={inCounty} onPick={pickSite} />
-          <ValleyBand fresno={fresno} measured={samples.length ? idw(FRESNO_CITY[0], FRESNO_CITY[1], samples) : null} />
+          <ValleyBand fresno={fresno} measured={fresnoAqi} />
+          <ForecastBand fresno={fresno} measured={fresnoAqi} />
           <OverlapBand
             cause={overlapCause}
             setCause={setOverlapCause}
@@ -397,7 +404,7 @@ export default function App() {
               setLayers((l) => ({...l, cause: overlapCause, overlap: true}));
               pick(h.at);
               setFlight({at: h.at, zoom: 12, nonce: Date.now()});
-              document.getElementById('app')?.scrollIntoView({behavior: 'smooth'});
+              document.getElementById('map')?.scrollIntoView({behavior: 'smooth'});
             }}
           />
           <SourcesBand
@@ -413,6 +420,9 @@ export default function App() {
         </article>
 
         <footer className="foot">
+          <p className="foot__mark" aria-hidden="true">
+            Airshed
+          </p>
           <HStack gap={3} hAlign="between" wrap="wrap" paddingInline={4} paddingBlock={5}>
             <Text type="supporting" color="secondary">
               Built from public data. Not an official health advisory: for decisions, follow the San Joaquin Valley Air District
@@ -428,3 +438,56 @@ export default function App() {
   );
 }
 
+/** The bar across the top: see-through over the hero, solid once the page moves on. */
+function Nav({design, onDesign, live}: {design: DesignId; onDesign: (d: DesignId, from: {x: number; y: number}) => void; live: number | null}) {
+  const [solid, setSolid] = useState(false);
+  useEffect(() => {
+    const on = () => setSolid(window.scrollY > window.innerHeight * 0.55);
+    on();
+    window.addEventListener('scroll', on, {passive: true});
+    return () => window.removeEventListener('scroll', on);
+  }, []);
+  const links = [
+    ['map', 'Map'],
+    ['monitors', 'Monitors'],
+    ['valley', 'The lid'],
+    ['forecast', 'Forecast'],
+    ['overlap', 'Neighborhoods'],
+    ['sources', 'Sources'],
+  ];
+  return (
+    <nav className="nav" data-solid={solid || undefined} aria-label="Main">
+      <a className="nav__mark" href="#top" onClick={(e) => (e.preventDefault(), window.scrollTo({top: 0, behavior: 'smooth'}))}>
+        Airshed
+      </a>
+      <span className="nav__live">
+        <span className="hero__live" aria-hidden="true" />
+        {live ? `Live, ${fmt.hour(live)}` : 'Connecting'}
+      </span>
+      <ul className="nav__links">
+        {links.map(([id, label]) => (
+          <li key={id}>
+            <a href={`#${id}`}>{label}</a>
+          </li>
+        ))}
+      </ul>
+      <DesignSwitch value={design} onChange={onDesign} />
+    </nav>
+  );
+}
+
+/** The map rises out of the hero: it grows from an inset card to the full width as it arrives. */
+function MapStage({narrow, children}: {narrow: boolean; children: ReactNode}) {
+  const ref = useRef<HTMLElement>(null);
+  const still = useReducedMotion();
+  const {scrollYProgress} = useScroll({target: ref, offset: ['start end', 'start start']});
+  const scale = useTransform(scrollYProgress, [0, 1], [still ? 1 : 0.9, 1]);
+  const radius = useTransform(scrollYProgress, [0, 1], [still ? 16 : 40, 16]);
+  return (
+    <section id="map" ref={ref} className="mapband" aria-label="Live map">
+      <motion.section className={narrow ? 'stage stage--narrow' : 'stage'} style={{scale, borderRadius: radius}}>
+        {children}
+      </motion.section>
+    </section>
+  );
+}

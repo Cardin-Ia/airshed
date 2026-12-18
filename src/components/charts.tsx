@@ -124,10 +124,13 @@ export function LidFigure({
   mixM,
   aqi,
   warmerAloft,
+  isScrubbed = false,
 }: {
   mixM: number | null;
   aqi: number | null;
   warmerAloft: number | null;
+  /** driven by scroll: follow the value directly instead of springing to it */
+  isScrubbed?: boolean;
 }) {
   const W = 640;
   const H = 260;
@@ -155,7 +158,7 @@ export function LidFigure({
       h.setAttribute('y', s.v.toFixed(1));
       h.setAttribute('height', Math.max(0, floor - s.v).toFixed(1));
     };
-    if (still()) {
+    if (still() || isScrubbed) {
       s.v = target;
       apply();
       return;
@@ -165,7 +168,7 @@ export function LidFigure({
     return () => {
       a.cancel();
     };
-  }, [target, floor]);
+  }, [target, floor, isScrubbed]);
   const cat = category(aqi);
   const ft = lidM == null ? null : Math.round(((lidM - valleyFloor) * 3.281) / 10) * 10;
   return (
