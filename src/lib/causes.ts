@@ -1,43 +1,50 @@
-// CalEnviroScreen 4.0 (California OEHHA, 2021): percentiles statewide, 0 to 100, per census tract.
-// These are long-run burdens, not today's readings: they show where pollution tends to come from
-// and who carries it, which is what the overlap view compares against the live air.
+// Long-term pollution burden: CalEnviroScreen 5.0 (California OEHHA, final, July 2026), percentiles
+// against every California census tract (2020 tracts), 0 to 100. These are multi-year burdens built
+// from data that ends a year or more before release, not today's air: the page compares them with the
+// live estimate side by side and never claims one causes the other.
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {boxesTouch, type BBox, type Region} from './regions';
 import {inPolygon, type LngLat} from './geo';
 
+/** The neighborhood filter: today's estimate in the unhealthy range AND a burden in California's top tenth. */
+export const AIR_CUT = 101;
+export const BURDEN_CUT = 90;
+
 export type CauseId =
   | 'PollutionP'
+  | 'CIscoreP'
   | 'pmP'
   | 'ozoneP'
   | 'dieselP'
   | 'trafficP'
   | 'pestP'
   | 'RSEIhazP'
+  | 'SmATSP'
   | 'hazP'
   | 'cleanupsP'
   | 'asthmaP';
 
 export const CAUSES: {id: CauseId; label: string; note: string; kind: 'source' | 'health' | 'total'}[] = [
-  {id: 'PollutionP', label: 'All pollution burden', note: 'CalEnviroScreen pollution score, every indicator combined', kind: 'total'},
-  {id: 'dieselP', label: 'Diesel exhaust', note: 'Diesel particles from trucks, trains and equipment', kind: 'source'},
+  {id: 'PollutionP', label: 'All pollution burden', note: 'CalEnviroScreen pollution burden, every exposure and environmental indicator combined', kind: 'total'},
+  {id: 'CIscoreP', label: 'Overall CalEnviroScreen score', note: 'Pollution burden combined with population sensitivity, such as health and poverty', kind: 'total'},
+  {id: 'dieselP', label: 'Diesel particles', note: 'Diesel particle emissions from trucks, trains and equipment', kind: 'source'},
   {id: 'trafficP', label: 'Traffic', note: 'Vehicle traffic near homes', kind: 'source'},
   {id: 'pestP', label: 'Pesticides', note: 'Agricultural pesticide use nearby', kind: 'source'},
   {id: 'RSEIhazP', label: 'Toxic releases', note: 'Chemical releases from industrial facilities', kind: 'source'},
+  {id: 'SmATSP', label: 'Small air toxic sites', note: 'Small sources of toxic air emissions, such as auto body shops and gas stations (new in 5.0)', kind: 'source'},
   {id: 'hazP', label: 'Hazardous waste', note: 'Hazardous waste facilities and generators', kind: 'source'},
   {id: 'cleanupsP', label: 'Cleanup sites', note: 'Contaminated land being cleaned up', kind: 'source'},
-  {id: 'pmP', label: 'PM2.5, yearly', note: 'Average fine-particle levels across the year', kind: 'source'},
-  {id: 'ozoneP', label: 'Ozone, summer', note: 'Summer ozone levels across the year', kind: 'source'},
+  {id: 'pmP', label: 'PM2.5, multi-year', note: 'Average fine-particle levels over several years', kind: 'source'},
+  {id: 'ozoneP', label: 'Ozone, multi-year', note: 'Summer ozone levels over several years', kind: 'source'},
   {id: 'asthmaP', label: 'Asthma ER visits', note: 'Emergency visits for asthma, a sign of who the air hurts', kind: 'health'},
 ];
 
 export type TractProps = {
   tract: number;
-  ACS2019TotalPop: number;
-  CIscoreP: number;
-  asthma: number;
-  pm: number;
-  diesel: number;
-  traffic: number;
+  place: string | null;
+  pop: number | null;
+  PopCharP: number | null;
+  povP: number | null;
 } & Record<CauseId, number | null>;
 
 export type County = GeoJSON.Feature<GeoJSON.Polygon | GeoJSON.MultiPolygon, {fips: string; name: string; bbox: [number, number, number, number]}>;
@@ -116,7 +123,7 @@ export function useTracts(detail: Region | null, view: {bounds: BBox; zoom: numb
       setPending((n) => n + 1);
       load(`tracts/${c.file}`)
         .then((fc: Tracts) => {
-          // the feed marks missing percentiles as negative numbers
+          // a missing percentile must stay missing, never read as 0
           for (const f of fc.features) for (const cz of CAUSES) if (!((f.properties[cz.id] as number) >= 0)) f.properties[cz.id] = null;
           cache.current.set(c.file, fc.features);
           setError(null);

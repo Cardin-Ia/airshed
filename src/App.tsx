@@ -12,17 +12,17 @@ import {CA_VIEW, DETAIL_REGIONS, REGIONS, detailFor, inBox, regionAt, type Regio
 import {inCalifornia} from './lib/searchShared';
 import {fetchAlerts, fetchContours, fetchFires, fetchMonitors, fetchOverview, fetchPoint, fetchWind, mergeMonitors, type Site} from './lib/sources';
 import {useLive, fmt} from './lib/useLive';
-import {countyAt, placeName, useStatic, useTracts, type CauseId} from './lib/causes';
+import {fetchHistoryIndex, fetchSmoke} from './lib/data';
+import {AIR_CUT, BURDEN_CUT, countyAt, placeName, useStatic, useTracts, type CauseId} from './lib/causes';
 import {assess, freshObs, freshReading, lastKnown, provenance} from './lib/trust';
 import {MapView, type LayerState, type MapViewState} from './map/MapView';
 import {Guard} from './components/Guard';
-import {BIVARIATE, classify} from './map/bivariate';
 import {DESIGNS, type DesignId} from './themes';
 import {PlaceCard, type SelectionView} from './components/Inspector';
 import {CountySummary, LayerRail} from './components/LayerRail';
 import {AlertChip, Appearance, RegionMenu, Search, TimeBar} from './components/Chrome';
 import {Hero} from './components/Hero';
-import {ForecastBand, MonitorsBand, OverlapBand, SourcesBand, ValleyBand, type Hotspot} from './components/Sections';
+import {ForecastBand, MonitorsBand, OverlapBand, SourcesBand, ValleyBand, type TractRow} from './components/Sections';
 
 const MIN = 60_000;
 const HOUR = 3600e3;
@@ -33,6 +33,7 @@ const DEFAULT_LAYERS: LayerState = {
   monitors: true,
   wind: true,
   fires: true,
+  smoke: false,
   cause: null,
   causeOpacity: 0.6,
   overlap: false,
@@ -104,13 +105,14 @@ export default function App() {
   const [selected, setSelected] = useState<LngLat | null>(() => (INITIAL == null ? FRESNO_CITY : 'at' in INITIAL ? INITIAL.at : null));
   const [selName, setSelName] = useState<string | null>(() => (INITIAL && 'at' in INITIAL ? INITIAL.name : null));
   const [selFlags, setSelFlags] = useState({isDefault: INITIAL == null, isPrivate: false});
+  const [selSiteId, setSelSiteId] = useState<string | null>(null);
   const [locNote, setLocNote] = useState<string | null>(INITIAL && 'error' in INITIAL ? INITIAL.error : null);
   const center = useRef<LngLat>(START_AT);
   const [view, setView] = useState<MapViewState>(START_VIEW);
   const [flight, setFlight] = useState<{at: LngLat; zoom: number; nonce: number; bounds?: Region['bbox']} | null>(() =>
     INITIAL && 'at' in INITIAL ? {at: INITIAL.at, zoom: 13, nonce: 1} : null,
   );
-  const [overlapCause, setOverlapCause] = useState<CauseId>('dieselP');
+  const [overlapCause, setOverlapCause] = useState<CauseId>('PollutionP');
   const [cardOpen, setCardOpen] = useState(false);
   const [layersOpen, setLayersOpen] = useState(false);
   const [clock, setClock] = useState(() => Date.now());
@@ -145,6 +147,9 @@ export default function App() {
   const windLive = useLive((s) => (detail ? fetchWind(detail.id, detail.bbox, s) : Promise.resolve(null)), 30 * MIN, [detail?.id]);
   const fires = useLive(fetchFires, 15 * MIN);
   const alerts = useLive(fetchAlerts, 5 * MIN);
+  // satellite smoke loads only once its layer is on; daily history only once a card's details open
+  const smoke = useLive((s) => (layers.smoke ? fetchSmoke(s) : Promise.resolve(null)), 30 * MIN, [layers.smoke]);
+  const historyIndex = useLive((s) => (cardOpen ? fetchHistoryIndex(s) : Promise.resolve(null)), 3 * HOUR, [cardOpen]);
   const selKey = selected ? `${selected[0].toFixed(4)},${selected[1].toFixed(4)}` : 'none';
   const point = useLive((s) => fetchPoint(selected ?? FRESNO_CITY, s), 15 * MIN, [selKey]);
   const anchor = (focus ?? FRESNO).anchor;
@@ -202,36 +207,33 @@ export default function App() {
 
   const tracts = tractState.tracts;
   const centroids = useMemo(() => tracts?.features.map((f) => centroid(f.geometry)) ?? [], [tracts]);
-  const liveCause = layers.overlap ? layers.cause : null;
+  // Today's estimate per tract (at its centre) next to its long-term burden. Beyond the distance limits
+  // the estimate is null, so the tract is left out of the filter rather than guessed.
+  const tractAir = useMemo(() => centroids.map(([x, y]) => (samples.length ? idw(x, y, samples) : null)), [centroids, samples]);
+  const mapCause = layers.overlap ? layers.cause : null;
   const tractsLive = useMemo(() => {
     if (!tracts) return null;
     return {
       type: 'FeatureCollection' as const,
       features: tracts.features.map((f, i) => {
-        // beyond the distance limits this is null, so the tract stays uncolored rather than guessed
-        const air = samples.length ? idw(centroids[i][0], centroids[i][1], samples) : null;
-        return {...f, properties: {...f.properties, air, biv: liveCause ? classify(air, f.properties[liveCause]) : null}};
+        const air = tractAir[i];
+        const pct = mapCause ? f.properties[mapCause] : null;
+        return {...f, properties: {...f.properties, air, both: air != null && air >= AIR_CUT && pct != null && pct >= BURDEN_CUT}};
       }),
     };
-  }, [tracts, centroids, samples, liveCause]);
-  const bivCounts = useMemo(() => {
-    const c: Record<string, number> = Object.fromEntries(BIVARIATE.map((b) => [b.key, 0]));
-    for (const f of tractsLive?.features ?? []) if (f.properties.biv) c[f.properties.biv]++;
-    return c;
-  }, [tractsLive]);
+  }, [tracts, tractAir, mapCause]);
+  const bothCount = useMemo(() => tractsLive?.features.filter((f) => f.properties.both).length ?? 0, [tractsLive]);
 
-  const hotspots: Hotspot[] = useMemo(() => {
-    if (!tracts) return [];
-    return tracts.features
-      .map((f, i) => {
-        const air = samples.length ? idw(centroids[i][0], centroids[i][1], samples) : null;
-        const pct = f.properties[overlapCause];
-        return {tract: f.properties, at: centroids[i], town: placeName(stat.towns, centroids[i]) ?? 'Unnamed place', air, score: (air ?? 0) * (pct ?? 0)};
-      })
-      .filter((h) => h.air != null)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 8);
-  }, [tracts, stat.towns, centroids, samples, overlapCause]);
+  const tractRows: TractRow[] = useMemo(
+    () =>
+      tracts?.features.map((f, i) => ({
+        tract: f.properties,
+        at: centroids[i],
+        town: f.properties.place ?? placeName(stat.towns, centroids[i]) ?? 'Unnamed place',
+        air: tractAir[i],
+      })) ?? [],
+    [tracts, centroids, tractAir, stat.towns],
+  );
 
   const sel: SelectionView | null = useMemo(() => {
     if (!selected || hour == null) return null;
@@ -266,9 +268,10 @@ export default function App() {
       fire,
       hour,
       isReplay,
+      siteId: selSiteId,
       ...selFlags,
     };
-  }, [selected, selName, selFlags, hour, monitors.data, pollutant, tracts, stat.towns, stat.counties, fires.data, isReplay, detail]);
+  }, [selected, selName, selFlags, selSiteId, hour, monitors.data, pollutant, tracts, stat.towns, stat.counties, fires.data, isReplay, detail]);
 
   // live Fresno reading for the inversion explainer (always now, never the replayed hour)
   const fresnoNow = useMemo(() => assess(FRESNO_CITY, monitors.data, clockHour, 'overall'), [monitors.data, clockHour]);
@@ -322,8 +325,9 @@ export default function App() {
 
   // ---- actions --------------------------------------------------------------
   /** Select a place. Shareable picks go into the address bar; "my location" never does. */
-  const pick = useCallback((at: LngLat, name: string | null = null, opts: {isPrivate?: boolean} = {}) => {
+  const pick = useCallback((at: LngLat, name: string | null = null, opts: {isPrivate?: boolean; siteId?: string} = {}) => {
     setSelected(at);
+    setSelSiteId(opts.siteId ?? null);
     setSelName(name);
     setSelFlags({isDefault: false, isPrivate: !!opts.isPrivate});
     setLocNote(null);
@@ -363,7 +367,7 @@ export default function App() {
   }, [pick]);
   const pickSite = useCallback(
     (s: Site) => {
-      pick([s.lng, s.lat], s.name);
+      pick([s.lng, s.lat], s.name, {siteId: s.id});
       setFlight({at: [s.lng, s.lat], zoom: 11, nonce: Date.now()});
       window.scrollTo({top: 0, behavior: 'smooth'});
     },
@@ -400,6 +404,7 @@ export default function App() {
     {name: 'Selected place', ...point},
     {name: 'Weather alerts', ...alerts},
     {name: 'Wildfires', ...fires},
+    ...(layers.smoke ? [{name: 'Satellite smoke', ...smoke}] : []),
   ];
 
   const theme = DESIGNS.find((d) => d.id === design)!;
@@ -451,7 +456,11 @@ export default function App() {
                 tracts={tractsLive}
                 selected={selected}
                 flight={flight}
-                onPick={(at) => pick(at)}
+                onPick={(at, siteId) => {
+                  const site = siteId ? monitors.data?.sites.find((x) => x.id === siteId) : undefined;
+                  pick(at, site?.name ?? null, {siteId: site?.id});
+                }}
+                smoke={layers.smoke ? smoke.data : null}
                 detail={detail}
                 onMove={(v) => {
                   center.current = v.center;
@@ -491,7 +500,7 @@ export default function App() {
                   <section className="layerpop">
                     <VStack gap={5}>
                       <CountySummary label={focus?.name ?? 'California'} worst={summary.worst} counts={summary.counts} hour={isReplay ? hour : lastObserved} isLatest={!isReplay} onPickSite={pickSite} />
-                      <LayerRail pollutant={pollutant} setPollutant={setPollutant} layers={layers} setLayers={setLayers} bivCounts={bivCounts} sources={statuses} />
+                      <LayerRail pollutant={pollutant} setPollutant={setPollutant} layers={layers} setLayers={setLayers} bothCount={tracts ? bothCount : null} smoke={smoke} sources={statuses} />
                     </VStack>
                   </section>
                 }>
@@ -531,6 +540,7 @@ export default function App() {
                   sel={sel}
                   pollutant={pollutant}
                   point={point}
+                  history={historyIndex}
                   isOpen={cardOpen}
                   setOpen={setCardOpen}
                   onShare={share}
@@ -579,16 +589,16 @@ export default function App() {
           <OverlapBand
             cause={overlapCause}
             setCause={setOverlapCause}
-            hotspots={hotspots}
+            rows={tractRows}
+            hour={isReplay ? hour : lastObserved}
             emptyNote={
               !detail
-                ? 'Neighborhood layers cover Fresno County and the Los Angeles pilot. Zoom into one of them to rank its tracts.'
+                ? 'Neighborhood layers cover Fresno County and the Los Angeles pilot. Zoom into one of them to compare its tracts.'
                 : !tracts
                   ? 'Zoom in on the map to load the census tracts in view.'
-                  : hotspots.length
-                    ? `Census tracts in view, in ${detail.name}.`
-                    : 'No tract in view has a current estimate: the monitors nearby have not reported.'
+                  : null
             }
+            areaName={detail?.name ?? null}
             onShow={(h) => {
               setLayers((l) => ({...l, cause: overlapCause, overlap: true}));
               pick(h.at, h.town);
@@ -603,7 +613,9 @@ export default function App() {
               {name: 'Open-Meteo air quality and weather', what: 'Modeled pollutants, forecast, wind, mixing height and temperatures aloft for any point.', href: 'https://open-meteo.com', every: 'Checked every 15 to 30 minutes', ...point},
               {name: 'National Weather Service', what: 'Active alerts for the selected place: its region or county, such as fog, wind and air quality.', href: 'https://www.weather.gov/hnx/', every: 'Checked every 5 minutes', ...alerts},
               {name: 'NIFC wildfire incidents', what: 'Current wildfires reported by interagency fire services.', href: 'https://data-nifc.opendata.arcgis.com', every: 'Checked every 15 minutes', ...fires},
-              {name: 'CalEnviroScreen 4.0', what: 'Long-run pollution and health burden for each census tract, from California OEHHA. Loaded by county as you zoom into Fresno or Los Angeles.', href: 'https://oehha.ca.gov/calenviroscreen', every: 'Published 2021, loaded as needed', updatedAt: tracts ? Date.now() : null, error: null, isLoading: false, refresh: () => {}},
+              {name: 'NOAA HMS smoke plumes', what: 'Smoke analysts trace on GOES satellite imagery several times a day. Overhead smoke, not a ground reading; smoke under cloud is not traced.', href: 'https://www.ospo.noaa.gov/products/land/hms.html', every: 'Rebuilt every 3 hours, loaded when the layer is on', ...smoke},
+              {name: 'Daily AQI history', what: 'Daily AQI per monitor for 92 days from AirNow daily files (preliminary), and from EPA AQS once connected.', href: 'https://www.epa.gov/aqs', every: 'Rebuilt every 3 hours, loaded when a place\u2019s details open', ...historyIndex},
+              {name: 'CalEnviroScreen 5.0', what: 'Long-term pollution burden and population measures for each 2020 census tract, from California OEHHA. Loaded by county as you zoom into Fresno or Los Angeles.', href: 'https://oehha.ca.gov/calenviroscreen/report/calenviroscreen-50', every: 'Released July 2026, loaded as needed', updatedAt: tracts ? Date.now() : null, error: null, isLoading: false, refresh: () => {}},
             ]}
           />
         </article>

@@ -6,7 +6,7 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {category, CATEGORIES} from '../lib/aqi';
 import {fmt, type Live} from '../lib/useLive';
 import type {Monitors, PointData, Site} from '../lib/sources';
-import {CAUSES, type CauseId, type TractProps} from '../lib/causes';
+import {AIR_CUT, BURDEN_CUT, CAUSES, type CauseId, type TractProps} from '../lib/causes';
 import {STALE_HOURS} from '../lib/trust';
 import type {LngLat} from '../lib/geo';
 import {AqiChip} from './bits';
@@ -248,75 +248,116 @@ export function ValleyBand({fresno, measured}: {fresno: Live<PointData>; measure
   );
 }
 
-export type Hotspot = {tract: TractProps; at: LngLat; town: string; air: number | null};
+export type TractRow = {tract: TractProps; at: LngLat; town: string; air: number | null};
 
+const ordinal = (n: number) => {
+  const t = n % 100;
+  return `${n}${t >= 11 && t <= 13 ? 'th' : ({1: 'st', 2: 'nd', 3: 'rd'} as Record<number, string>)[n % 10] ?? 'th'}`;
+};
+const pctText = (v: number | null) => (v == null ? 'No data' : `${ordinal(Math.round(v))} percentile`);
+
+/**
+ * Today's estimate and the long-term burden, side by side, filtered to tracts where both are high.
+ * Two timescales: the estimate is hours old, the burden summarizes several past years. Neither is
+ * offered as the cause of the other.
+ */
 export function OverlapBand({
   cause,
   setCause,
-  hotspots,
+  rows,
+  hour,
   onShow,
   emptyNote,
+  areaName,
 }: {
-  emptyNote: string | null;
   cause: CauseId;
   setCause: (c: CauseId) => void;
-  hotspots: Hotspot[];
-  onShow: (h: Hotspot) => void;
+  rows: TractRow[];
+  hour: number | null;
+  onShow: (r: TractRow) => void;
+  emptyNote: string | null;
+  areaName: string | null;
 }) {
   const cz = CAUSES.find((c) => c.id === cause)!;
   const still = useReducedMotion();
+  const withAir = rows.filter((r) => r.air != null);
+  const highAir = withAir.filter((r) => r.air! >= AIR_CUT);
+  const missing = rows.filter((r) => r.tract[cause] == null);
+  const highBurden = rows.filter((r) => (r.tract[cause] ?? -1) >= BURDEN_CUT);
+  const both = highAir
+    .filter((r) => (r.tract[cause] ?? -1) >= BURDEN_CUT)
+    .sort((p, q) => String(p.town).localeCompare(String(q.town)) || p.tract.tract - q.tract.tract);
   return (
     <Band
       id="overlap"
-      title="Where today's air meets an old burden"
+      title="Today's air next to a long-term burden"
       lead={
         <>
-          These neighborhoods breathe bad air today on top of a heavy long-run load of {cz.label.toLowerCase()}, compared with the rest of
-          California. Switch the burden to see who carries what.
+          Census tracts where today's estimated AQI is {AIR_CUT} or more and the long-term burden ({cz.label.toLowerCase()}) is at or above
+          California's {BURDEN_CUT}th percentile. Two different clocks: the estimate is {hour ? `for ${fmt.hour(hour)}` : 'from the latest hour'}, the burden
+          summarizes several past years. Sitting together does not show that one causes the other.
         </>
       }>
-      <HStack gap={1} wrap="wrap" as="nav" aria-label="Burden to compare">
-        {CAUSES.filter((c) => c.kind !== 'health').map((c) => (
+      <HStack gap={1} wrap="wrap" as="nav" aria-label="Long-term burden to compare">
+        {CAUSES.map((c) => (
           <Button key={c.id} label={c.label} size="sm" variant={c.id === cause ? 'primary' : 'secondary'} onClick={() => setCause(c.id)} />
         ))}
       </HStack>
-      {emptyNote && (
+      {emptyNote ? (
         <Text type="supporting" color="secondary" display="block">
           {emptyNote}
         </Text>
+      ) : (
+        <Text type="supporting" color="secondary" display="block">
+          {rows.length} tracts in view{areaName ? ` in ${areaName}` : ''}: {highAir.length} with an estimate of {AIR_CUT}+, {highBurden.length} at the{' '}
+          {BURDEN_CUT}th percentile or above, {both.length} with both. {withAir.length < rows.length ? `${rows.length - withAir.length} have no estimate (too far from a fresh monitor). ` : ''}
+          {missing.length ? `${missing.length} have no CalEnviroScreen value for this indicator and are left out.` : ''}
+        </Text>
       )}
-      <ol className="hot">
-        {hotspots.map((h, i) => (
-          <motion.li
-            key={`${cause}-${h.tract.tract}`}
-            initial={still ? false : {opacity: 0, x: -14}}
-            animate={{opacity: 1, x: 0}}
-            transition={{delay: i * 0.045, duration: 0.45, ease: EASE}}>
-            <span className="hot__rank">{i + 1}</span>
-            <AqiChip value={h.air} />
-            <span className="hot__name">
-              <Text type="body" weight="medium" display="block">
-                {h.town}
-              </Text>
-              <Text type="supporting" color="secondary" display="block">
-                Estimated AQI from nearby monitors. Tract {String(h.tract.tract).slice(-6)}, {h.tract.ACS2019TotalPop.toLocaleString()} people, asthma ER visits{' '}
-                {h.tract.asthmaP == null ? 'unknown' : `${Math.round(h.tract.asthmaP)}th percentile`}
-              </Text>
-            </span>
-            <span className="hot__bar" aria-label={`${cz.label}: ${Math.round(h.tract[cause] ?? 0)}th percentile`}>
-              <motion.span
-                initial={still ? false : {scaleX: 0}}
-                animate={{scaleX: (h.tract[cause] ?? 0) / 100}}
-                transition={{duration: 0.9, ease: EASE, delay: 0.1 + i * 0.045}}
-              />
-            </span>
-            <span className="hot__pct">{Math.round(h.tract[cause] ?? 0)}</span>
-            <Button label="Show on map" size="sm" variant="ghost" onClick={() => onShow(h)} />
-          </motion.li>
-        ))}
-      </ol>
+      {!emptyNote && both.length === 0 && (
+        <Text type="body" display="block">
+          No tract in view meets both right now.
+        </Text>
+      )}
+      {both.length > 0 && (
+        <ol className="cmp" aria-label="Tracts meeting both conditions">
+          <li className="cmp__head" aria-hidden="true">
+            <span>Tract</span>
+            <span>Today, estimated</span>
+            <span>Long-term, {cz.label.toLowerCase()}</span>
+            <span />
+          </li>
+          {both.slice(0, 40).map((r, i) => (
+            <motion.li
+              key={`${cause}-${r.tract.tract}`}
+              initial={still ? false : {opacity: 0, y: 8}}
+              animate={{opacity: 1, y: 0}}
+              transition={{delay: Math.min(i, 10) * 0.03, duration: 0.35, ease: EASE}}>
+              <span className="cmp__name">
+                <Text type="body" weight="medium" display="block">
+                  {r.town}
+                </Text>
+                <Text type="supporting" color="secondary" display="block">
+                  Tract {String(r.tract.tract).slice(-6)}, {r.tract.pop == null ? 'population unknown' : `${r.tract.pop.toLocaleString()} people`}
+                </Text>
+              </span>
+              <span className="cmp__today">
+                <AqiChip value={r.air} size="sm" />
+              </span>
+              <span className="cmp__long">{pctText(r.tract[cause])}</span>
+              <Button label="Show on map" size="sm" variant="ghost" onClick={() => onShow(r)} />
+            </motion.li>
+          ))}
+        </ol>
+      )}
+      {both.length > 40 && (
+        <Text type="supporting" color="secondary">
+          Showing 40 of {both.length}. Zoom in on the map to narrow the view.
+        </Text>
+      )}
       <Text type="supporting" color="secondary">
-        Ranked by today's estimate multiplied by the burden percentile. Percentiles from CalEnviroScreen 4.0 (2021).
+        Long-term burden: CalEnviroScreen 5.0, California OEHHA, July 2026, percentiles among all California census tracts. Today's value is an
+        estimate from nearby monitors at the tract's centre, not a measurement in the tract.
       </Text>
     </Band>
   );

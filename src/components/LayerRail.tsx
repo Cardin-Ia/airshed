@@ -7,11 +7,12 @@ import {Slider} from '@astryxdesign/core/Slider';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {CATEGORIES, POLLUTANTS, type Pollutant} from '../lib/aqi';
-import {CAUSES, type CauseId} from '../lib/causes';
+import {AIR_CUT, BURDEN_CUT, CAUSES, type CauseId} from '../lib/causes';
 import {fmt} from '../lib/useLive';
 import type {Site} from '../lib/sources';
 import type {LayerState} from '../map/MapView';
-import {AIR_BANDS, BIVARIATE, CAUSE_BANDS} from '../map/bivariate';
+import {smokeWindow, type Smoke} from '../lib/data';
+import type {Live} from '../lib/useLive';
 import {AqiChip, AqiKey} from './bits';
 
 export type SourceStatus = {name: string; updatedAt: number | null; error: string | null; isLoading: boolean; refresh: () => void};
@@ -81,14 +82,16 @@ export function LayerRail({
   setPollutant,
   layers,
   setLayers,
-  bivCounts,
+  bothCount,
+  smoke,
   sources,
 }: {
   pollutant: Pollutant;
   setPollutant: (p: Pollutant) => void;
   layers: LayerState;
   setLayers: (fn: (l: LayerState) => LayerState) => void;
-  bivCounts: Record<string, number>;
+  bothCount: number | null;
+  smoke: Live<Smoke | null>;
   sources: SourceStatus[];
 }) {
   const set = <K extends keyof LayerState>(k: K, v: LayerState[K]) => setLayers((l) => ({...l, [k]: v}));
@@ -144,17 +147,41 @@ export function LayerRail({
           labelSpacing="spread"
           width="100%"
         />
-        <Switch label="Wildfires" description="10 acres or more, found in the last 45 days, not contained" value={layers.fires} onChange={(v) => set('fires', v)} labelPosition="start" labelSpacing="spread" width="100%" />
         <AqiKey />
       </VStack>
 
       <Divider />
 
       <VStack gap={3}>
-        <Heading level={3}>Possible causes</Heading>
+        <Heading level={3}>Smoke and fire</Heading>
+        <Switch
+          label="Satellite smoke plumes"
+          description="Traced by NOAA analysts on GOES satellite images"
+          value={layers.smoke}
+          onChange={(v) => set('smoke', v)}
+          labelPosition="start"
+          labelSpacing="spread"
+          width="100%"
+        />
+        {layers.smoke && <SmokeKey smoke={smoke} />}
+        <Switch
+          label="Wildfire incidents"
+          description="Reported fires, 10 acres or more, found in the last 45 days, not contained"
+          value={layers.fires}
+          onChange={(v) => set('fires', v)}
+          labelPosition="start"
+          labelSpacing="spread"
+          width="100%"
+        />
+      </VStack>
+
+      <Divider />
+
+      <VStack gap={3}>
+        <Heading level={3}>Long-term pollution burden</Heading>
         <Selector
-          label="Long-run burden by census tract"
-          description="CalEnviroScreen percentiles, darker is worse"
+          label="Indicator by census tract"
+          description="CalEnviroScreen 5.0 percentiles, darker is a heavier burden. Several past years, not today"
           value={layers.cause}
           hasClear
           placeholder="None"
@@ -174,17 +201,24 @@ export function LayerRail({
           />
         )}
         <Switch
-          label="Overlap with live air"
-          description="Where bad air today meets a heavy burden"
+          label="Only where both are high"
+          description={`Today's estimate ${AIR_CUT}+ and this burden at the ${BURDEN_CUT}th percentile or above`}
           value={layers.overlap}
           isDisabled={!layers.cause}
-          disabledMessage="Pick a burden above first"
+          disabledMessage="Pick an indicator above first"
           onChange={(v) => set('overlap', v)}
           labelPosition="start"
           labelSpacing="spread"
           width="100%"
         />
-        {layers.overlap && cause && <BivariateKey causeLabel={cause.label} counts={bivCounts} />}
+        {layers.overlap && cause && (
+          <Text type="supporting" color="secondary">
+            {bothCount == null
+              ? 'Zoom into Fresno or Los Angeles to load census tracts.'
+              : `${bothCount} tracts in view meet both. `}
+            Two timescales side by side: an hours-old estimate and a multi-year burden. Overlap is not evidence that the burden causes today's air.
+          </Text>
+        )}
       </VStack>
 
       <Divider />
@@ -207,31 +241,45 @@ export function LayerRail({
   );
 }
 
-export function BivariateKey({causeLabel, counts}: {causeLabel: string; counts: Record<string, number>}) {
+const SMOKE_DENSITY = [
+  {name: 'Light', alpha: 0.2},
+  {name: 'Medium', alpha: 0.34},
+  {name: 'Heavy', alpha: 0.5},
+];
+const obsFmt = new Intl.DateTimeFormat('en-US', {weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles'});
+
+/** Legend, source and observation time for the smoke layer, and an honest message when the feed is down. */
+function SmokeKey({smoke}: {smoke: Live<Smoke | null>}) {
+  const s = smoke.data;
+  const win = smokeWindow(s);
+  if (smoke.error && !s)
+    return (
+      <Text type="supporting" color="secondary" display="block">
+        Smoke plumes unavailable right now ({smoke.error}). That is not the same as no smoke.
+      </Text>
+    );
+  if (!s)
+    return (
+      <Text type="supporting" color="secondary" display="block">
+        Loading smoke plumes
+      </Text>
+    );
   return (
-    <figure className="biv" aria-label={`Key: live air across, ${causeLabel} up`}>
-      <span className="biv__y">{causeLabel}, higher</span>
-      <span className="biv__grid">
-        {[3, 2, 1].map((c) =>
-          [1, 2, 3].map((a) => {
-            const b = BIVARIATE.find((x) => x.air === a && x.cause === c)!;
-            const n = counts[b.key] ?? 0;
-            return (
-              <span
-                key={b.key}
-                className="biv__cell"
-                style={{background: b.color}}
-                title={`${AIR_BANDS[a - 1]} air, ${CAUSE_BANDS[c - 1].toLowerCase()} for ${causeLabel.toLowerCase()}: ${n} tracts`}>
-                {n || ''}
-              </span>
-            );
-          }),
-        )}
+    <figure className="smokekey">
+      <span className="smokekey__row" aria-hidden="true">
+        {SMOKE_DENSITY.map((d) => (
+          <span key={d.name}>
+            <span className="smokekey__swatch" style={{opacity: d.alpha * 1.8}} /> {d.name}
+          </span>
+        ))}
       </span>
-      <span className="biv__x">Live air, worse</span>
       <figcaption>
-        <Text type="supporting" color="secondary">
-          Numbers are census tracts. The dark top-right corner is where both are high.
+        <Text type="supporting" color="secondary" display="block">
+          {s.features.length
+            ? `${s.features.length} plumes near California${win ? `, observed ${obsFmt.format(win.from)} to ${obsFmt.format(win.to)}` : ''}.`
+            : 'No plumes traced near California in the latest analysis.'}{' '}
+          NOAA Hazard Mapping System, analysis of {s.day}{s.checked ? `, checked ${fmt.ago(Date.parse(s.checked))}` : ''}. Overhead smoke is not a ground-level
+          reading, and smoke under cloud is not traced. Density is the analysts' estimate of plume thickness.
         </Text>
       </figcaption>
     </figure>

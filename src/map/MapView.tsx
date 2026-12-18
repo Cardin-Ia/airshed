@@ -14,7 +14,6 @@ import type {CauseId, County, Static} from '../lib/causes';
 import {MAP_LOOK, type DesignId} from '../themes';
 import {paintSurface, cssToRgb, cornersOf} from './surface';
 import {WindField} from './wind';
-import {BIVARIATE} from './bivariate';
 
 export type LayerState = {
   surface: boolean;
@@ -23,6 +22,7 @@ export type LayerState = {
   monitors: boolean;
   wind: boolean;
   fires: boolean;
+  smoke: boolean;
   cause: CauseId | null;
   causeOpacity: number;
   overlap: boolean;
@@ -45,6 +45,7 @@ type Props = {
   onPick: (at: LngLat, siteId?: string) => void;
   onMove?: (view: MapViewState) => void;
   detail: Region | null; // the detailed region in view, if any
+  smoke: GeoJSON.FeatureCollection | null;
 };
 export type MapViewState = {center: LngLat; zoom: number; bounds: BBox};
 
@@ -286,6 +287,11 @@ export function MapView(p: Props) {
     if (!map || !ready) return;
     (map.getSource('fires') as GeoJSONSource | undefined)?.setData(p.fires ?? EMPTY);
   }, [ready, p.fires]);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    (map.getSource('smoke') as GeoJSONSource | undefined)?.setData(p.smoke ?? EMPTY);
+  }, [ready, p.smoke]);
 
   // ---- visibility and paint that follow the layer controls -----------------
   useEffect(() => {
@@ -300,12 +306,15 @@ export function MapView(p: Props) {
     for (const id of ['monitors', 'monitors-label', 'monitors-pulse']) vis(id, L.monitors);
     vis('fires', L.fires);
     vis('fires-label', L.fires);
+    vis('smoke-fill', L.smoke);
+    vis('smoke-line', L.smoke);
     const ink = cssToRgb(MAP_LOOK[p.design].ink);
     if (L.overlap && L.cause) {
+      // the filter: only tracts with an estimate of 101+ AND a burden at the 90th percentile or above
       vis('tracts-fill', true);
       vis('tracts-line', true);
-      map.setPaintProperty('tracts-fill', 'fill-color', ['match', ['get', 'biv'], ...BIVARIATE.flatMap((b) => [b.key, b.color]), 'rgba(0,0,0,0)'] as unknown as ExpressionSpecification);
-      map.setPaintProperty('tracts-fill', 'fill-opacity', 0.82);
+      map.setPaintProperty('tracts-fill', 'fill-color', ink);
+      map.setPaintProperty('tracts-fill', 'fill-opacity', ['case', ['==', ['get', 'both'], true], 0.62, 0] as unknown as ExpressionSpecification);
     } else if (L.cause) {
       vis('tracts-fill', true);
       vis('tracts-line', true);
@@ -458,6 +467,7 @@ function decorate(map: maplibregl.Map, design: DesignId) {
   map.addSource('surface', {type: 'image', url: BLANK, coordinates: cornersOf(DETAIL_REGIONS[0].bbox)});
   map.addSource('monitors', {type: 'geojson', data: EMPTY});
   map.addSource('fires', {type: 'geojson', data: EMPTY});
+  map.addSource('smoke', {type: 'geojson', data: EMPTY});
 
   const below = firstSymbol;
   map.addLayer({id: 'contours-fill', type: 'fill', source: 'contours', paint: {
@@ -474,6 +484,15 @@ function decorate(map: maplibregl.Map, design: DesignId) {
   map.addLayer({id: 'city', type: 'line', source: 'city', paint: {'line-color': ink, 'line-opacity': 0.55, 'line-width': 1, 'line-dasharray': [3, 2]}}, below);
   map.addLayer({id: 'county-line', type: 'line', source: 'county-line', layout: {'line-join': 'round', 'line-cap': 'round'}, paint: {'line-width': 2, 'line-gradient': ['interpolate', ['linear'], ['line-progress'], 0, ink, 1, ink]}}, below);
 
+  // satellite smoke: overhead plumes, drawn in a neutral smoke tone so they never read as an AQI colour
+  const smokeTone = cssToRgb('oklch(62% 0.02 70)');
+  map.addLayer({id: 'smoke-fill', type: 'fill', source: 'smoke', layout: {visibility: 'none'}, paint: {
+    'fill-color': smokeTone,
+    'fill-opacity': ['match', ['get', 'density'], 'Heavy', 0.5, 'Medium', 0.34, 0.2],
+  }}, below);
+  map.addLayer({id: 'smoke-line', type: 'line', source: 'smoke', layout: {visibility: 'none'}, paint: {
+    'line-color': smokeTone, 'line-width': 1, 'line-opacity': 0.8, 'line-dasharray': [1, 1.5],
+  }}, below);
   map.addLayer({id: 'fires', type: 'circle', source: 'fires', paint: {
     'circle-radius': 7, 'circle-color': ink, 'circle-stroke-color': halo, 'circle-stroke-width': 2,
   }});

@@ -57,6 +57,14 @@ Detailed layers load only for the detailed region in view and past zoom 6.6; tra
 
 Static files: `node scripts/fetch-static.mjs` (Fresno city limits, statewide towns) and `node scripts/fetch-regions.mjs` (county outlines, tract chunks).
 
+### History, smoke and long-term burden
+
+- **Daily history** (place card, Details): measured daily AQI for one named monitor over 30 or 90 days. A picked monitor is used as is; a place uses the nearest monitor with daily records within 25 km (16 mi). No averaging across stations. Daily AQI is the highest of that day's PM2.5 24-hour, ozone 8-hour and PM10 values; the dominant pollutant is the one that set it. The panel shows the coverage denominator ("44 of 90 days with data"), and missing days stay gaps. Source: AirNow daily files (preliminary, about a day behind). EPA AQS, the quality-assured record, is used where it has the day once `AQS_EMAIL` and `AQS_KEY` are set as repository secrets; it runs weeks to months behind. A dashed CAMS model line (Open-Meteo daily peak) can be laid over it, labeled as modeled.
+- **Satellite smoke**: NOAA Hazard Mapping System plumes, traced by analysts on GOES imagery, with density, observation window and source. Separate from wildfire incident markers. Overhead smoke is not a ground-level reading; smoke under cloud is not traced. A feed that is down or over a day old shows as unavailable, never as "no smoke".
+- **Long-term pollution burden**: CalEnviroScreen 5.0 (OEHHA, final, July 2026) on 2020 census tracts. Tract IDs were checked against TIGERweb's 2020 tracts: Fresno 225 of 225, Los Angeles 2,495 of 2,498 (the rest are water-only tracts). Missing values stay missing. The neighborhood section filters tracts with an estimated AQI of 101+ today AND a burden at the 90th percentile or above, side by side, and says plainly that the two timescales differ and that overlap is not cause.
+
+History and smoke are built every three hours by `.github/workflows/data.yml` (`scripts/build-data.mjs`) and published on the `data` branch, read from raw.githubusercontent.com.
+
 ## Run it
 
 ```sh

@@ -15,6 +15,8 @@ import {CAUSES, type TractProps} from '../lib/causes';
 import {ESTIMATE_MAX_KM, mi, provenance, STALE_HOURS, type Assessment, type Obs} from '../lib/trust';
 import {AqiChip, CountUp} from './bits';
 import {AqiStrip, PercentileRow} from './charts';
+import {HistoryPanel} from './History';
+import type {HistoryIndex} from '../lib/data';
 
 export type SelectionView = {
   at: LngLat;
@@ -29,6 +31,7 @@ export type SelectionView = {
   isReplay: boolean;
   isDefault: boolean; // the opening view, not something the visitor picked
   isPrivate: boolean; // from Use my location: kept out of the address bar
+  siteId: string | null; // when the place is a monitor that was picked as such
 };
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -50,6 +53,7 @@ export function PlaceCard({
   sel,
   pollutant,
   point,
+  history,
   isOpen,
   setOpen,
   onShare,
@@ -58,6 +62,7 @@ export function PlaceCard({
   sel: SelectionView;
   pollutant: Pollutant;
   point: Live<PointData>;
+  history: Live<HistoryIndex | null>;
   isOpen: boolean;
   setOpen: (b: boolean) => void;
   onShare: () => void;
@@ -154,7 +159,7 @@ export function PlaceCard({
             animate={{opacity: 1, height: 'auto'}}
             exit={still ? undefined : {opacity: 0, height: 0}}
             transition={{duration: 0.35, ease: EASE}}>
-            <Details sel={sel} point={point} />
+            <Details sel={sel} point={point} history={history} />
           </motion.section>
         )}
       </AnimatePresence>
@@ -162,7 +167,7 @@ export function PlaceCard({
   );
 }
 
-function Details({sel, point}: {sel: SelectionView; point: Live<PointData>}) {
+function Details({sel, point, history}: {sel: SelectionView; point: Live<PointData>; history: Live<HistoryIndex | null>}) {
   const d = point.data;
   const air = d?.air.current;
   const wx = d?.weather.current;
@@ -212,6 +217,10 @@ function Details({sel, point}: {sel: SelectionView; point: Live<PointData>}) {
           monitors within 50 km, up to 25 km from the nearest. Readings older than {STALE_HOURS} hours are stale.
         </Text>
       </VStack>
+
+      <Divider />
+
+      <HistoryPanel index={history} at={sel.at} siteId={sel.siteId} />
 
       <Divider />
 
@@ -298,12 +307,16 @@ function Details({sel, point}: {sel: SelectionView; point: Live<PointData>}) {
       <Divider />
 
       <VStack gap={2}>
-        <Heading level={3}>This neighborhood's long-run burden</Heading>
+        <Heading level={3}>Long-term pollution burden</Heading>
         {sel.tract ? (
           <>
             <Text type="supporting" color="secondary">
-              Census tract {String(sel.tract.tract).slice(-6)}, {sel.tract.ACS2019TotalPop.toLocaleString()} people. Percentiles against all of
-              California: 90 means worse than 90% of the state. CalEnviroScreen 4.0, 2021.
+              Census tract {String(sel.tract.tract).slice(-6)}, {sel.tract.pop == null ? 'population unknown' : `${sel.tract.pop.toLocaleString()} people`}.
+              Percentiles against all of California: 90 means a heavier burden than 90% of tracts. CalEnviroScreen 5.0, OEHHA, July 2026, built from
+              several past years of data, not today's air.
+              {sel.tract.CIscoreP == null || sel.tract.PopCharP == null || sel.tract.povP == null
+                ? ` CalEnviroScreen 5.0 has no value here for some population and equity measures${sel.tract.CIscoreP == null ? ', so the tract has no overall score' : ''}. Missing values are shown as no data, never as zero.`
+                : ''}
             </Text>
             <ul className="pcts">
               {CAUSES.map((cz) => (

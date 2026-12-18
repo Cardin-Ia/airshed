@@ -6,7 +6,17 @@ import {writeFile, mkdir} from 'node:fs/promises';
 const out = new URL('../public/data/', import.meta.url);
 await mkdir(new URL('tracts/', out), {recursive: true});
 const TIGER = 'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb';
-const CES = 'https://services1.arcgis.com/PCHfdHz4GlDNAhBb/arcgis/rest/services/CalEnviroScreen_4_0_Results_/FeatureServer/0/query';
+// CalEnviroScreen 5.0, final (OEHHA, released July 2026), on 2020 census tracts. Its tract IDs were
+// checked against TIGERweb's 2020 tracts: Fresno 225 of 225 match, Los Angeles 2,495 of 2,498 (the 3
+// left are water-only tracts with no population, which CalEnviroScreen does not score).
+const CES = 'https://services1.arcgis.com/PCHfdHz4GlDNAhBb/arcgis/rest/services/calenviroscreen50results_F_070126_gdb/FeatureServer/2/query';
+// official field → the short key the app uses
+const FIELDS = {
+  tract: 'tract', ApproxLoc: 'place', Population: 'pop', CIscoreP: 'CIscoreP', Pollution_Pctl: 'PollutionP',
+  Ozone_Pctl: 'ozoneP', PM2_5_Pctl: 'pmP', Diesel_PM_Pctl: 'dieselP', Pesticides_Pctl: 'pestP', Tox_Rel_Pctl: 'RSEIhazP',
+  Traffic_Pctl: 'trafficP', Cleanups_Pctl: 'cleanupsP', Haz_Waste_Pctl: 'hazP', SmATS_Pctl: 'SmATSP',
+  Asthma_Pctl: 'asthmaP', PopCharPctl: 'PopCharP', Poverty_Pctl: 'povP',
+};
 // Detailed regions: Fresno County, and the Los Angeles pilot (LA, Orange, Riverside, San Bernardino, Ventura)
 const DETAIL = ['06019', '06037', '06059', '06065', '06071', '06111'];
 
@@ -46,14 +56,15 @@ counties.features = counties.features.map((f) => ({
 await writeFile(new URL('counties.json', out), JSON.stringify(counties));
 console.log('counties.json', counties.features.length, Math.round(JSON.stringify(counties).length / 1024), 'KB');
 
-const fields = ['tract', 'ACS2019TotalPop', 'CIscoreP', 'PollutionP', 'ozoneP', 'pmP', 'dieselP', 'pestP', 'RSEIhazP',
-  'trafficP', 'cleanupsP', 'hazP', 'asthma', 'asthmaP', 'pm', 'diesel', 'traffic'].join(',');
+const fields = Object.keys(FIELDS).join(',');
 const index = [];
 for (const fips of DETAIL) {
   const lo = Number(fips) * 1e6;
   const features = [];
   for (let off = 0; ; off += 1000) {
     const j = await get(`${CES}?where=tract%3E%3D${lo}%20AND%20tract%3C${lo + 1e6}&outFields=${fields}&outSR=4326&maxAllowableOffset=0.0005&resultOffset=${off}&resultRecordCount=1000&orderByFields=tract&f=geojson`);
+    // rename to the app's keys; a missing value stays null, never zero
+    for (const f of j.features) f.properties = Object.fromEntries(Object.entries(FIELDS).map(([from, to]) => [to, f.properties[from] ?? null]));
     features.push(...j.features);
     if (j.features.length < 1000) break;
   }
