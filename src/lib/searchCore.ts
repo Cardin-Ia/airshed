@@ -75,8 +75,24 @@ function addressLookup(q: string, near: string, f: typeof fetch): Promise<Hit | 
 const ESRI = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer';
 export type SearchEnv = {ARCGIS_API_KEY?: string};
 class ProviderDown extends Error {}
+/** Set when Esri refuses the configured key: searches then go on without it, and the response says so. */
+export const keyState: {refused: string | null} = {refused: null};
 
-async function esri(op: 'suggest' | 'findAddressCandidates', params: Record<string, string>, f: typeof fetch, key?: string) {
+async function esri(op: 'suggest' | 'findAddressCandidates', params: Record<string, string>, f: typeof fetch, key?: string): Promise<Record<string, unknown>> {
+  try {
+    return await esriOnce(op, params, f, key);
+  } catch (e) {
+    // a rejected key (invalid, expired, or without geocoding access) must not take search down
+    const m = /esri (403|498|499|401)\b(.*)/.exec((e as Error).message);
+    if (key && m) {
+      keyState.refused = `${m[1]}${m[2]}`.slice(0, 120);
+      return esriOnce(op, params, f, undefined);
+    }
+    throw e;
+  }
+}
+
+async function esriOnce(op: 'suggest' | 'findAddressCandidates', params: Record<string, string>, f: typeof fetch, key?: string) {
   const u = new URL(`${ESRI}/${op}`);
   for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
   u.searchParams.set('f', 'json');
@@ -169,8 +185,17 @@ export async function handleSearch(url: URL, f: typeof fetch = fetch, env: Searc
   // geocoder answers are passed through, never cached or stored
   const key = env.ARCGIS_API_KEY || undefined;
   // says whether a geocoder key is configured, never the key: "key" with degraded results means Esri refused it
-  const headers = {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Geocoder-Auth': key ? 'key' : 'none'};
-  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers});
+  keyState.refused = null;
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Geocoder-Auth': !key ? 'none' : keyState.refused ? 'key-refused' : 'key',
+        ...(keyState.refused ? {'X-Geocoder-Error': keyState.refused.replace(/[^\x20-\x7e]/g, '')} : {}),
+      },
+    });
   const ref = url.searchParams.get('ref');
   const q = (url.searchParams.get('q') ?? '').trim();
   if (ref) {
