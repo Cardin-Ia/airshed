@@ -2168,3 +2168,19 @@ html {
   font-weight: 400;
   color: var(--color-text-secondary);
 }
+@media (max-width: 40rem) {
+  /* the header on a phone: the alert chip gives way first, the Theme button stays whole */
+  .nav {
+    gap: var(--spacing-2);
+  }
+  .nav .chipbtn--alert {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+  }
+  .nav .chipbtn--theme {
+    flex: none;
+  }
+  .nav .chipbtn--theme .chipbtn__swatch {
+    display: none;
+  }
+}
