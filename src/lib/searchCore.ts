@@ -10,52 +10,14 @@
 //   Keyless, public domain, but it sends no CORS header, so it can only be called from a server.
 // Public Nominatim is not used: its policy forbids autocomplete.
 
-import {CA_BBOX, inCalifornia, type Hit, type SearchResult} from './searchShared.ts';
+import {inCalifornia, mergeHits, norm, photon, photonQueries, type Hit, type SearchResult} from './searchShared.ts';
 import {places as gazPlaces, zips as gazZips} from './gazetteer.ts';
 
 export {inCalifornia};
 export type {Hit, SearchResult};
 const UA = 'Airshed/1.0 (+https://airshed.pages.dev)';
+const SERVER_HEADERS = {'User-Agent': UA, Accept: 'application/json'};
 const TIMEOUT = 4500;
-
-type PhotonFeature = {
-  geometry: {coordinates: [number, number]};
-  properties: Record<string, string | undefined> & {osm_id?: string; osm_type?: string};
-};
-
-
-function toHit(f: PhotonFeature): Hit {
-  const p = f.properties;
-  const [lng, lat] = f.geometry.coordinates;
-  const key = `${p.osm_key}=${p.osm_value}`;
-  let kind: Hit['kind'] = 'poi';
-  let zoom = 16;
-  if (p.osm_key === 'place' && p.osm_value === 'postcode') [kind, zoom] = ['zip', 13];
-  else if (p.osm_key === 'place' && /^(city|town|village|hamlet|suburb|neighbourhood|locality)$/.test(p.osm_value ?? '')) [kind, zoom] = ['city', p.osm_value === 'city' ? 11 : 13];
-  else if ((p.osm_key === 'place' || p.osm_key === 'boundary') && /county/.test(p.osm_value ?? '')) [kind, zoom] = ['county', 9];
-  else if (p.osm_key === 'place' && /state|region/.test(p.osm_value ?? '')) [kind, zoom] = ['region', 7];
-  else if (p.type === 'street' || p.osm_key === 'highway') [kind, zoom] = ['street', 15];
-  else if (p.housenumber && !p.name) [kind, zoom] = ['address', 17];
-  else if (key === 'aeroway=aerodrome') [kind, zoom] = ['poi', 14];
-  const street = [p.housenumber, p.street].filter(Boolean).join(' ');
-  const name = kind === 'zip' ? `ZIP ${p.postcode ?? p.name}` : p.name || street || 'Unnamed place';
-  const place = [kind === 'zip' ? (p.city ?? p.name) : p.city, p.county && p.county !== p.city ? p.county : null].filter(Boolean)[0];
-  const detail = [p.name && street ? street : null, kind === 'zip' ? null : place, kind === 'city' ? p.county : null, p.state ?? p.country]
-    .filter(Boolean)
-    .join(', ');
-  return {id: `${p.osm_type ?? ''}${p.osm_id ?? `${lng},${lat}`}`, name, detail, lng, lat, kind, zoom, source: 'photon'};
-}
-
-async function photon(q: string, params: Record<string, string>, f: typeof fetch): Promise<Hit[]> {
-  const u = new URL('https://photon.komoot.io/api/');
-  u.searchParams.set('q', q);
-  u.searchParams.set('lang', 'en');
-  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
-  const r = await f(u, {headers: {'User-Agent': UA, Accept: 'application/json'}, signal: AbortSignal.timeout(TIMEOUT)});
-  if (!r.ok) throw new Error(`photon ${r.status}`);
-  const j = (await r.json()) as {features: PhotonFeature[]};
-  return j.features.map(toHit);
-}
 
 async function census(address: string, f: typeof fetch): Promise<Hit | null> {
   const u = new URL('https://geocoding.geo.census.gov/geocoder/locations/onelineaddress');
@@ -81,7 +43,6 @@ async function census(address: string, f: typeof fetch): Promise<Hit | null> {
   };
 }
 
-const norm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
 
 /**
  * The built-in fallback: California's cities, towns and ZIPs from the Census gazetteer, matched by
@@ -104,6 +65,25 @@ function localPlaces(q: string): Hit[] {
     .map(([name, lat, lng, inc]) => ({id: `place:${name}`, name, detail: inc ? 'California' : 'Community, California', lng, lat, kind: 'city', zoom: 12, source: 'gazetteer'}));
 }
 
+/** Census, only for queries that start with a house number; a bare street gets the map's town. */
+function addressLookup(q: string, near: string, f: typeof fetch): Promise<Hit | null> {
+  const looksLikeAddress = /^\d+[a-z]?\s+[a-z0-9]/i.test(q);
+  const hasPlace = /,|\b(ca|california)\b|\b\d{5}\b/i.test(q.replace(/^\d+/, ''));
+  return looksLikeAddress ? census(hasPlace ? q : `${q}, ${near || 'Fresno'}, CA`, f) : Promise.resolve(null);
+}
+
+/**
+ * The browser runs Photon itself (Photon allows it, and refuses many requests from Cloudflare's shared
+ * servers), so the server only does what a browser cannot: the Census address lookup (no CORS) and
+ * the built-in towns and ZIPs, returned as a fallback for when Photon is down.
+ */
+export async function serverParts(rawQ: string, near: string, f: typeof fetch = fetch): Promise<SearchResult> {
+  const q = rawQ.trim().slice(0, 120);
+  const exact = await addressLookup(q, near, f).catch(() => null);
+  const ok = exact && inCalifornia(exact.lng, exact.lat) ? [exact] : [];
+  return {status: 'ok', results: ok, outside: [], fallback: localPlaces(q)};
+}
+
 /** One search: statewide and local Photon queries merged, plus Census for street addresses. */
 export async function searchPlaces(
   rawQ: string,
@@ -111,39 +91,15 @@ export async function searchPlaces(
   f: typeof fetch = fetch,
 ): Promise<SearchResult> {
   const q = rawQ.trim().slice(0, 120);
-  const bbox = CA_BBOX.join(',');
-  const common = {bbox, lat: String(opts.lat), lon: String(opts.lon), limit: '8'};
-  const looksLikeAddress = /^\d+[a-z]?\s+[a-z0-9]/i.test(q);
-  const hasPlace = /,|\b(ca|california)\b|\b\d{5}\b/i.test(q.replace(/^\d+/, ''));
-  const [local, wide, addr] = await Promise.allSettled([
-    photon(q, common, f),
-    photon(q, {...common, zoom: '7', location_bias_scale: '0.1'}, f),
-    looksLikeAddress ? census(hasPlace ? q : `${q}, ${opts.near || 'Fresno'}, CA`, f) : Promise.resolve(null),
-  ]);
-  const localHits = local.status === 'fulfilled' ? local.value : [];
-  const wideHits = wide.status === 'fulfilled' ? wide.value : [];
-  const photonDown = local.status === 'rejected' && wide.status === 'rejected';
+  const [local, wide] = photonQueries(opts);
+  const [lr, wr, addr] = await Promise.allSettled([photon(q, local, f, SERVER_HEADERS), photon(q, wide, f, SERVER_HEADERS), addressLookup(q, opts.near, f)]);
+  const [localR, wideR] = [lr, wr];
+  const localHits = localR.status === 'fulfilled' ? localR.value : [];
+  const wideHits = wideR.status === 'fulfilled' ? wideR.value : [];
+  const photonDown = localR.status === 'rejected' && wideR.status === 'rejected';
 
-  // statewide places whose name starts with the query come first: cities, ZIPs, counties, airports
-  const nq = norm(q);
-  const prominent = (h: Hit) => (h.kind === 'city' || h.kind === 'zip' || h.kind === 'county' || h.kind === 'region' || /airport/i.test(h.name)) && norm(h.name).replace(/^zip /, '').startsWith(nq);
-  const ordered = [...wideHits.filter(prominent), ...localHits, ...wideHits.filter((h) => !prominent(h))];
   const exact = addr.status === 'fulfilled' && addr.value && inCalifornia(addr.value.lng, addr.value.lat) ? addr.value : null;
-  // an exact Census address goes first unless Photon already has that house number
-  const houseNo = looksLikeAddress ? q.match(/^\d+/)![0] : null;
-  const photonHasHouse = houseNo != null && ordered.some((h) => h.name.startsWith(houseNo) || h.detail.startsWith(houseNo));
-  const merged = [...(exact && !photonHasHouse ? [exact] : []), ...ordered];
-
-  // one row per thing: streets come back once per ZIP segment, so collapse by name and town
-  const seen = new Set<string>();
-  const results: Hit[] = [];
-  for (const h of merged) {
-    const k = h.kind === 'street' ? `street:${norm(h.name)}:${norm(h.detail)}` : h.id;
-    if (seen.has(k) || !inCalifornia(h.lng, h.lat)) continue;
-    seen.add(k);
-    results.push(h);
-    if (results.length === 6) break;
-  }
+  const results = mergeHits(q, localHits, wideHits, exact);
 
   if (photonDown) {
     // fall back to the built-in towns and ZIPs; say so, so the visitor knows landmarks and roads are offline
@@ -155,7 +111,7 @@ export async function searchPlaces(
   let outside: Hit[] = [];
   if (!results.length && !photonDown) {
     try {
-      outside = (await photon(q, {limit: '3'}, f)).filter((h) => !inCalifornia(h.lng, h.lat));
+      outside = (await photon(q, {limit: '3'}, f, SERVER_HEADERS)).filter((h) => !inCalifornia(h.lng, h.lat));
     } catch {
       /* keep "no match" */
     }
@@ -177,7 +133,7 @@ export async function handleSearch(url: URL, f: typeof fetch = fetch): Promise<R
     near,
   };
   try {
-    const body = await searchPlaces(q, bias, f);
+    const body = url.searchParams.get('photon') === '0' ? await serverParts(q, near, f) : await searchPlaces(q, bias, f);
     return new Response(JSON.stringify(body), {headers: body.status === 'ok' ? headers : {...headers, 'Cache-Control': 'no-store'}});
   } catch {
     return new Response(JSON.stringify({status: 'unavailable', results: [], outside: []}), {headers: {...headers, 'Cache-Control': 'no-store'}});

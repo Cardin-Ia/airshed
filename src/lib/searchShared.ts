@@ -12,7 +12,7 @@ export type Hit = {
   source: 'photon' | 'census' | 'gazetteer';
 };
 /** `degraded`: the main geocoder is down and these come from the built-in list of towns and ZIPs. */
-export type SearchResult = {status: 'ok' | 'unavailable'; results: Hit[]; outside: Hit[]; degraded?: boolean};
+export type SearchResult = {status: 'ok' | 'unavailable'; results: Hit[]; outside: Hit[]; degraded?: boolean; fallback?: Hit[]};
 
 export const CA_BBOX = [-124.48, 32.53, -114.13, 42.01] as const;
 // California's outline (mainland and islands), Census TIGERweb, simplified to about 3 km. The box alone
@@ -31,3 +31,77 @@ function inRing(x: number, y: number, ring: [number, number][]) {
 
 export const inCalifornia = (lng: number, lat: number) =>
   lng >= CA_BBOX[0] && lng <= CA_BBOX[2] && lat >= CA_BBOX[1] && lat <= CA_BBOX[3] && CA_RINGS.some((r) => inRing(lng, lat, r));
+
+// ---- Photon (komoot, OpenStreetMap): autocomplete for buildings, landmarks, roads, cities, ZIPs ----
+
+type PhotonFeature = {
+  geometry: {coordinates: [number, number]};
+  properties: Record<string, string | undefined> & {osm_id?: string; osm_type?: string};
+};
+
+
+function toHit(f: PhotonFeature): Hit {
+  const p = f.properties;
+  const [lng, lat] = f.geometry.coordinates;
+  const key = `${p.osm_key}=${p.osm_value}`;
+  let kind: Hit['kind'] = 'poi';
+  let zoom = 16;
+  if (p.osm_key === 'place' && p.osm_value === 'postcode') [kind, zoom] = ['zip', 13];
+  else if (p.osm_key === 'place' && /^(city|town|village|hamlet|suburb|neighbourhood|locality)$/.test(p.osm_value ?? '')) [kind, zoom] = ['city', p.osm_value === 'city' ? 11 : 13];
+  else if ((p.osm_key === 'place' || p.osm_key === 'boundary') && /county/.test(p.osm_value ?? '')) [kind, zoom] = ['county', 9];
+  else if (p.osm_key === 'place' && /state|region/.test(p.osm_value ?? '')) [kind, zoom] = ['region', 7];
+  else if (p.type === 'street' || p.osm_key === 'highway') [kind, zoom] = ['street', 15];
+  else if (p.housenumber && !p.name) [kind, zoom] = ['address', 17];
+  else if (key === 'aeroway=aerodrome') [kind, zoom] = ['poi', 14];
+  const street = [p.housenumber, p.street].filter(Boolean).join(' ');
+  const name = kind === 'zip' ? `ZIP ${p.postcode ?? p.name}` : p.name || street || 'Unnamed place';
+  const place = [kind === 'zip' ? (p.city ?? p.name) : p.city, p.county && p.county !== p.city ? p.county : null].filter(Boolean)[0];
+  const detail = [p.name && street ? street : null, kind === 'zip' ? null : place, kind === 'city' ? p.county : null, p.state ?? p.country]
+    .filter(Boolean)
+    .join(', ');
+  return {id: `${p.osm_type ?? ''}${p.osm_id ?? `${lng},${lat}`}`, name, detail, lng, lat, kind, zoom, source: 'photon'};
+}
+
+export async function photon(q: string, params: Record<string, string>, f: typeof fetch = fetch, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<Hit[]> {
+  const u = new URL('https://photon.komoot.io/api/');
+  u.searchParams.set('q', q);
+  u.searchParams.set('lang', 'en');
+  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+  const timeout = AbortSignal.timeout(4500);
+  const any = (AbortSignal as unknown as {any?: (s: AbortSignal[]) => AbortSignal}).any;
+  const r = await f(u, {headers, signal: signal && any ? any([signal, timeout]) : (signal ?? timeout)});
+  if (!r.ok) throw new Error(`photon ${r.status}`);
+  const j = (await r.json()) as {features: PhotonFeature[]};
+  return j.features.map(toHit);
+}
+
+
+export const norm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
+
+/** Two queries together: one biased to where the map is looking, one statewide (so "Los Angeles" finds the city). */
+export function photonQueries(opts: {lat: number; lon: number}): [Record<string, string>, Record<string, string>] {
+  const common = {bbox: CA_BBOX.join(','), lat: String(opts.lat), lon: String(opts.lon), limit: '8'};
+  return [common, {...common, zoom: '7', location_bias_scale: '0.1'}];
+}
+
+/** Rank and merge: prominent statewide matches, then local, then the rest; an exact Census address first. */
+export function mergeHits(rawQ: string, localHits: Hit[], wideHits: Hit[], exact: Hit | null): Hit[] {
+  const q = rawQ.trim();
+  const nq = norm(q);
+  const prominent = (h: Hit) => (h.kind === 'city' || h.kind === 'zip' || h.kind === 'county' || h.kind === 'region' || /airport/i.test(h.name)) && norm(h.name).replace(/^zip /, '').startsWith(nq);
+  const ordered = [...wideHits.filter(prominent), ...localHits, ...wideHits.filter((h) => !prominent(h))];
+  const houseNo = /^\d+[a-z]?\s+[a-z0-9]/i.test(q) ? q.match(/^\d+/)![0] : null;
+  const photonHasHouse = houseNo != null && ordered.some((h) => h.name.startsWith(houseNo) || h.detail.startsWith(houseNo));
+  const merged = [...(exact && !photonHasHouse ? [exact] : []), ...ordered];
+  // one row per thing: streets come back once per ZIP segment, so collapse by name and town
+  const seen = new Set<string>();
+  const results: Hit[] = [];
+  for (const h of merged) {
+    const k = h.kind === 'street' ? `street:${norm(h.name)}:${norm(h.detail)}` : h.id;
+    if (seen.has(k) || !inCalifornia(h.lng, h.lat)) continue;
+    seen.add(k);
+    results.push(h);
+    if (results.length === 6) break;
+  }
+  return results;
+}

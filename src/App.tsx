@@ -608,7 +608,7 @@ export default function App() {
             </Text>
             <Text type="supporting" color="secondary">
               Map data OpenStreetMap contributors, OpenFreeMap, OpenMapTiles. Terrain: Mapzen, AWS Open Data.{' '}
-              <a href="privacy.html">Privacy</a>
+              <a href="privacy">Privacy</a>
             </Text>
           </HStack>
         </footer>
