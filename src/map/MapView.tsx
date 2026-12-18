@@ -42,6 +42,7 @@ type Props = {
   flight: {at: LngLat; zoom: number; nonce: number} | null;
   pin: ReactNode;
   onPick: (at: LngLat, siteId?: string) => void;
+  onMove?: (center: LngLat) => void;
 };
 
 // MapLibre finds its worker next to its own module, which bundlers move; point it there directly.
@@ -116,9 +117,10 @@ export function MapView(p: Props) {
       zoom: 6.1,
       pitch: 0,
       maxPitch: 75,
+      // all of California, with a margin, since search covers the whole state
       maxBounds: [
-        [-124.5, 33.8],
-        [-115, 39.8],
+        [-126.5, 31.5],
+        [-112.5, 43],
       ],
       attributionControl: {compact: true},
       cooperativeGestures: false,
@@ -135,6 +137,10 @@ export function MapView(p: Props) {
         const [lng, lat] = (hit.geometry as GeoJSON.Point).coordinates;
         latest.current.onPick([lng, lat], String(hit.properties.id));
       } else latest.current.onPick([e.lngLat.lng, e.lngLat.lat]);
+    });
+    map.on('moveend', () => {
+      const c = map.getCenter();
+      latest.current.onMove?.([c.lng, c.lat]);
     });
     map.on('mouseenter', 'monitors', () => (map.getCanvas().style.cursor = 'pointer'));
     map.on('mouseleave', 'monitors', () => (map.getCanvas().style.cursor = ''));
@@ -191,15 +197,18 @@ export function MapView(p: Props) {
       ],
       {padding: 40},
     );
+    // a shared link opens on its place, not on the whole county
+    const f = latest.current.flight;
+    const target = f ? {center: f.at, zoom: f.zoom} : cam;
     if (prefersStill()) {
       setProgress(1);
-      map.jumpTo({...cam, pitch: look.pitch, bearing: look.terrain ? -14 : 0});
+      map.jumpTo({...target, pitch: look.pitch, bearing: look.terrain ? -14 : 0});
       return;
     }
     const s = {t: 0};
     setProgress(0);
     animate(s, {t: 1, duration: 2600, ease: 'inOutQuad', onUpdate: () => setProgress(s.t)});
-    map.flyTo({...cam, pitch: look.pitch, bearing: look.terrain ? -14 : 0, duration: 3200, curve: 1.2, essential: false});
+    map.flyTo({...target, pitch: look.pitch, bearing: look.terrain ? -14 : 0, duration: 3200, curve: 1.2, essential: false});
   }, [ready, p.stat.county, p.stat.city, p.design]);
 
   // ---- monitors -----------------------------------------------------------

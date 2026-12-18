@@ -26,6 +26,8 @@ export type SelectionView = {
   fire: {name: string; km: number} | null;
   hour: number; // the hour the map shows: now, or the replayed hour
   isReplay: boolean;
+  isDefault: boolean; // the opening view, not something the visitor picked
+  isPrivate: boolean; // from Use my location: kept out of the address bar
 };
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -84,6 +86,8 @@ export function PlaceCard({
               'No current observation'
             )}
             {sel.inCounty ? '' : ', outside Fresno County'}
+            {sel.isDefault ? '. Default view: search or tap the map for another place' : ''}
+            {sel.isPrivate ? '. Your location stays on this device' : ''}
           </Text>
         </VStack>
         <HStack gap={0.5}>
@@ -102,7 +106,7 @@ export function PlaceCard({
         )}
         <VStack gap={0.5}>
           <Text type="large" weight="medium">
-            {c ? c.name : a.kind === 'none' && a.reason === 'stale' ? 'No current measurements' : 'No nearby measurements'}
+            {c ? c.name : a.kind === 'none' && a.reason === 'stale' ? 'No current measurements' : a.kind === 'none' && a.reason === 'coverage' ? 'Outside live coverage' : 'No nearby measurements'}
           </Text>
           <Text type="supporting" color="secondary">
             {a.kind === 'measured' ? <Kind k="Measured" /> : a.kind === 'estimated' ? <Kind k="Estimated" /> : null} {a.kind === 'none' ? '' : where}
@@ -117,7 +121,9 @@ export function PlaceCard({
 
       {a.kind === 'none' && (
         <Text type="supporting" color="secondary" display="block">
-          {a.reason === 'far'
+          {a.reason === 'coverage'
+            ? 'The map moved here, but live monitor readings cover Fresno County and its neighbors for now. The regional model forecast in Details still applies here.'
+            : a.reason === 'far'
             ? `The nearest monitor is ${a.nearestKm != null ? mi(a.nearestKm) : 'far'} away. Past ${mi(ESTIMATE_MAX_KM)} we do not estimate.`
             : a.reason === 'stale' && a.last
               ? `Last known ${Math.round(a.last.value)} at ${a.last.site.name}, observed ${fmt.dayHour(a.last.t)}. Readings older than ${STALE_HOURS} hours are not shown as current.`

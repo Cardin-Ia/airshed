@@ -1,120 +1,141 @@
-import {useEffect, useRef, useState} from 'react';
+import {useMemo, useRef, useState} from 'react';
 import {Popover} from '@astryxdesign/core/Popover';
 import {IconButton} from '@astryxdesign/core/IconButton';
 import {Icon} from '@astryxdesign/core/Icon';
 import {Button} from '@astryxdesign/core/Button';
 import {Slider} from '@astryxdesign/core/Slider';
-import {TextInput} from '@astryxdesign/core/TextInput';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {HStack} from '@astryxdesign/core/Layout';
-import {Pause as PauseIcon, Play as PlayIcon} from 'lucide-react';
-import {searchPlaces, type Alert, type Place} from '../lib/sources';
+import {LocateFixed, Pause as PauseIcon, Play as PlayIcon} from 'lucide-react';
+import type {Alert} from '../lib/sources';
+import {findPlaces, type Hit, type Outcome} from '../lib/places';
+import {Typeahead} from '@astryxdesign/core/Typeahead';
+import type {SearchableItem, SearchSource} from '@astryxdesign/core/Typeahead';
 import {fmt} from '../lib/useLive';
 import {DESIGNS, type DesignId} from '../themes';
-import type {LngLat} from '../lib/geo';
 
-/** Find an address, a town or a coordinate pair. */
-export function Search({onPick}: {onPick: (p: Place) => void}) {
-  const [q, setQ] = useState('');
-  const [results, setResults] = useState<Place[]>([]);
-  const [active, setActive] = useState(0);
-  const [isOpen, setOpen] = useState(false);
-  const [isLoading, setLoading] = useState(false);
-  const box = useRef<HTMLElement>(null);
+type Item = SearchableItem<Hit>;
+const toItem = (h: Hit): Item => ({id: h.id, label: h.name, auxiliaryData: h});
+const KIND: Record<Hit['kind'], string> = {address: 'Address', poi: 'Place', street: 'Road', city: 'City or town', zip: 'ZIP code', county: 'County', region: 'Region'};
 
-  useEffect(() => {
-    const coords = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/.exec(q);
-    if (coords) {
-      const a = Number(coords[1]);
-      const b = Number(coords[2]);
-      const at: LngLat = Math.abs(a) < 60 ? [b, a] : [a, b];
-      setResults([{name: 'Coordinates', detail: `${at[1]}, ${at[0]}`, at}]);
+/**
+ * Find a building, landmark, address, road, city, ZIP or coordinate pair anywhere in California.
+ * Typing suggests; arrow keys and Enter, a tap, or Enter on free text all pick. Each outcome says
+ * which it was: results, no match, outside California, or the search service being down.
+ */
+export function Search({bias, onPick, onLocate}: {bias: () => {lng: number; lat: number; near: string}; onPick: (h: Hit) => void; onLocate: () => void}) {
+  const [value, setValue] = useState<Item | null>(null);
+  const [status, setStatus] = useState<{type: 'warning' | 'error'; message: string} | undefined>();
+  const [empty, setEmpty] = useState<string>('No places found in California');
+  const query = useRef('');
+  const lastPick = useRef(0);
+  const biasRef = useRef(bias);
+  biasRef.current = bias;
+
+  const explain = (o: Outcome, q: string) => {
+    if (o.state === 'results') {
+      setStatus(
+        o.degraded
+          ? {type: 'warning', message: 'Landmark, road and building search is down right now. Showing towns and ZIP codes; coordinates also work.'}
+          : undefined,
+      );
       return;
     }
-    if (q.trim().length < 3) {
-      setResults([]);
-      return;
-    }
-    const ctrl = new AbortController();
-    const t = window.setTimeout(async () => {
-      setLoading(true);
-      try {
-        setResults(await searchPlaces(q, ctrl.signal));
-        setActive(0);
-      } catch {
-        /* keep the last list */
-      } finally {
-        setLoading(false);
-      }
-    }, 280);
-    return () => {
-      window.clearTimeout(t);
-      ctrl.abort();
-    };
-  }, [q]);
+    const msg =
+      o.state === 'nomatch'
+        ? `No places in California match “${q}”.`
+        : o.state === 'outside'
+          ? `“${o.hits[0].name}” is outside California${o.hits[0].detail ? ` (${o.hits[0].detail})` : ''}. Airshed covers California.`
+          : o.state === 'invalid'
+            ? o.message
+            : 'Place search is not answering right now. Coordinates still work, for example 36.7762, -119.7181.';
+    setEmpty(msg);
+    setStatus({type: o.state === 'unavailable' ? 'error' : 'warning', message: msg});
+  };
 
-  useEffect(() => {
-    const close = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    document.addEventListener('pointerdown', close);
-    return () => document.removeEventListener('pointerdown', close);
-  }, []);
+  const source = useMemo<SearchSource<Item> & {ctrl: AbortController | null}>(
+    () => ({
+      ctrl: null,
+      cancel() {
+        this.ctrl?.abort();
+      },
+      async search(q: string) {
+        this.ctrl?.abort();
+        const ctrl = new AbortController();
+        this.ctrl = ctrl;
+        query.current = q;
+        try {
+          const o = await findPlaces(q, biasRef.current(), ctrl.signal);
+          if (ctrl.signal.aborted || q !== query.current) return []; // a newer query owns the box
+          explain(o, q);
+          return o.state === 'results' ? o.hits.map(toItem) : [];
+        } catch {
+          return [];
+        }
+      },
+      bootstrap: () => [],
+    }),
+    [],
+  );
 
-  const pick = (p: Place) => {
-    onPick(p);
-    setOpen(false);
-    setQ(p.name === 'Coordinates' ? q : p.name);
+  const pick = (item: Item | null) => {
+    setValue(item);
+    if (!item?.auxiliaryData) return;
+    lastPick.current = Date.now();
+    setStatus(undefined);
+    onPick(item.auxiliaryData);
+  };
+
+  // Enter on text with no highlighted suggestion: search now and take the best result
+  const submit = async () => {
+    const q = query.current.trim();
+    if (q.length < 2) return;
+    const o = await findPlaces(q, biasRef.current());
+    explain(o, q);
+    if (o.state === 'results') pick(toItem(o.hits[0]));
   };
 
   return (
-    <search ref={box} className="search">
-      <TextInput
-        label="Find a place"
+    <search className="search">
+      <Typeahead<Item>
+        label="Find a place in California"
         isLabelHidden
-        type="search"
+        placeholder="Place, address, road, ZIP or lat, lng"
         startIcon="search"
-        placeholder="Address, town or lat, lng"
-        value={q}
-        isLoading={isLoading}
-        onChange={(v) => {
-          setQ(v);
-          setOpen(true);
+        searchSource={source}
+        value={value}
+        onChange={pick}
+        onChangeQuery={(q) => {
+          query.current = q;
+          if (!q) setStatus(undefined);
         }}
         onKeyDown={(e) => {
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            setActive((a) => Math.min(results.length - 1, a + 1));
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            setActive((a) => Math.max(0, a - 1));
-          } else if (e.key === 'Escape') setOpen(false);
+          if (e.key !== 'Enter') return;
+          window.setTimeout(() => {
+            if (Date.now() - lastPick.current > 400) void submit();
+          }, 60);
         }}
-        onEnter={() => results[active] && pick(results[active])}
-        enterKeyHint="search"
-        autoComplete="off"
+        debounceMs={250}
+        minQueryLength={2}
+        maxMenuItems={6}
+        emptySearchText={empty}
+        status={status}
+        statusVariant="detached"
+        renderItem={(item) => (
+          <span className="hit">
+            <span className="hit__name">{item.label}</span>
+            <span className="hit__detail">
+              {KIND[item.auxiliaryData!.kind]}
+              {item.auxiliaryData!.detail ? `, ${item.auxiliaryData!.detail}` : ''}
+            </span>
+          </span>
+        )}
         width="100%"
       />
-      {isOpen && results.length > 0 && (
-        <ul className="search__list" role="listbox" aria-label="Places found">
-          {results.map((r, i) => (
-            <li key={`${r.name}${r.at.join()}`} role="option" aria-selected={i === active}>
-              <button type="button" onClick={() => pick(r)} onPointerEnter={() => setActive(i)}>
-                <Text type="body" weight="medium" display="block">
-                  {r.name}
-                </Text>
-                {r.detail && (
-                  <Text type="supporting" color="secondary" display="block">
-                    {r.detail}
-                  </Text>
-                )}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <IconButton label="Use my location" tooltip="Use my location" variant="secondary" icon={<Icon icon={LocateFixed} size="sm" />} onClick={onLocate} />
     </search>
   );
 }
-
 /** Three designs, each button a small picture of what it switches to. */
 export function DesignSwitch({value, onChange}: {value: DesignId; onChange: (d: DesignId, from: {x: number; y: number}) => void}) {
   return (

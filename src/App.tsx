@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {Theme} from '@astryxdesign/core/theme';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
@@ -7,7 +7,8 @@ import {Section} from '@astryxdesign/core/Section';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
 import {category, CATEGORIES, type Pollutant} from './lib/aqi';
-import {centroid, FRESNO_CITY, idw, inPolygon, km, type LngLat} from './lib/geo';
+import {centroid, DATA_BBOX, FRESNO_CITY, idw, inPolygon, km, type LngLat} from './lib/geo';
+import {inCalifornia} from './lib/searchShared';
 import {fetchAlerts, fetchContours, fetchFires, fetchMonitors, fetchPoint, fetchWind, type Site} from './lib/sources';
 import {useLive, fmt} from './lib/useLive';
 import {placeName, useStatic, type CauseId} from './lib/causes';
@@ -59,10 +60,31 @@ function save(key: string, v: unknown) {
     /* private mode: preferences just won't stick */
   }
 }
-function fromHash(): LngLat | null {
-  const m = /^#(-?\d+\.\d+),(-?\d+\.\d+)$/.exec(location.hash);
-  return m ? [Number(m[2]), Number(m[1])] : null;
+/**
+ * Shareable place links: #lat,lng or #lat,lng/Place%20name. Anything else in the hash is a section
+ * link and is left alone. A malformed or out-of-range place link is reported, never swapped for Fresno.
+ */
+type HashPlace = {at: LngLat; name: string | null} | {error: string} | null;
+function fromHash(): HashPlace {
+  const m = /^#(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:\/(.*))?$/.exec(location.hash);
+  if (!m) return /^#-?\d/.test(location.hash) ? {error: 'That link does not hold a valid place.'} : null;
+  const lat = Number(m[1]);
+  const lng = Number(m[2]);
+  if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return {error: 'That link points to coordinates that do not exist.'};
+  let name: string | null = null;
+  try {
+    name = m[3] ? decodeURIComponent(m[3]).slice(0, 120) : null;
+  } catch {
+    name = null;
+  }
+  return {at: [lng, lat], name};
 }
+function placeUrl(at: LngLat, name: string | null): string {
+  const base = `${location.origin}${location.pathname}`;
+  return `${base}#${at[1].toFixed(5)},${at[0].toFixed(5)}${name ? `/${encodeURIComponent(name)}` : ''}`;
+}
+const INITIAL = fromHash();
+const inLiveCoverage = ([lng, lat]: LngLat) => lng >= DATA_BBOX.west && lng <= DATA_BBOX.east && lat >= DATA_BBOX.south && lat <= DATA_BBOX.north;
 
 export default function App() {
   const [design, setDesign] = useState<DesignId>(() => storedId('fa:design', ['inversion', 'paper', 'relief'] as const, 'inversion'));
@@ -70,8 +92,15 @@ export default function App() {
   const [pollutant, setPollutant] = useState<Pollutant>(() => storedId('fa:pollutant', ['overall', 'pm25', 'ozone', 'pm10'] as const, 'overall'));
   const [hourIdx, setHourIdx] = useState<number | null>(null);
   const [isPlaying, setPlaying] = useState(false);
-  const [selected, setSelected] = useState<LngLat | null>(() => fromHash() ?? FRESNO_CITY);
-  const [flight, setFlight] = useState<{at: LngLat; zoom: number; nonce: number} | null>(null);
+  // the opening view is Fresno only when the link names no place; a broken place link opens empty
+  const [selected, setSelected] = useState<LngLat | null>(() => (INITIAL == null ? FRESNO_CITY : 'at' in INITIAL ? INITIAL.at : null));
+  const [selName, setSelName] = useState<string | null>(() => (INITIAL && 'at' in INITIAL ? INITIAL.name : null));
+  const [selFlags, setSelFlags] = useState({isDefault: INITIAL == null, isPrivate: false});
+  const [locNote, setLocNote] = useState<string | null>(INITIAL && 'error' in INITIAL ? INITIAL.error : null);
+  const center = useRef<LngLat>(INITIAL && 'at' in INITIAL ? INITIAL.at : FRESNO_CITY);
+  const [flight, setFlight] = useState<{at: LngLat; zoom: number; nonce: number} | null>(() =>
+    INITIAL && 'at' in INITIAL ? {at: INITIAL.at, zoom: 13, nonce: 1} : null,
+  );
   const [overlapCause, setOverlapCause] = useState<CauseId>('dieselP');
   const [cardOpen, setCardOpen] = useState(false);
   const [layersOpen, setLayersOpen] = useState(false);
@@ -192,16 +221,18 @@ export default function App() {
     }
     return {
       at: selected,
-      place: placeName(stat.towns, selected) ?? 'Selected place',
+      place: selName ?? placeName(stat.towns, selected) ?? 'Selected place',
       inCounty: countyGeom ? inPolygon(selected, countyGeom) : true,
-      a: assess(selected, monitors.data, hour, pollutant),
+      // live readings exist only where monitors are loaded; elsewhere say so instead of guessing
+      a: inLiveCoverage(selected) ? assess(selected, monitors.data, hour, pollutant) : {kind: 'none', reason: 'coverage', nearestKm: null, last: null},
       nearest,
       tract: tractF?.properties ?? null,
       fire,
       hour,
       isReplay,
+      ...selFlags,
     };
-  }, [selected, hour, monitors.data, pollutant, stat.tracts, stat.towns, fires.data, countyGeom, isReplay]);
+  }, [selected, selName, selFlags, hour, monitors.data, pollutant, stat.tracts, stat.towns, fires.data, countyGeom, isReplay]);
 
   // live Fresno reading for the inversion explainer (always now, never the replayed hour)
   const fresnoNow = useMemo(() => assess(FRESNO_CITY, monitors.data, clockHour, 'overall'), [monitors.data, clockHour]);
@@ -226,13 +257,49 @@ export default function App() {
   const feedStale = lastObserved != null && clock - lastObserved > 3 * HOUR;
 
   // ---- actions --------------------------------------------------------------
-  const pick = useCallback((at: LngLat) => {
+  /** Select a place. Shareable picks go into the address bar; "my location" never does. */
+  const pick = useCallback((at: LngLat, name: string | null = null, opts: {isPrivate?: boolean} = {}) => {
     setSelected(at);
-    history.replaceState(null, '', `#${at[1].toFixed(4)},${at[0].toFixed(4)}`);
+    setSelName(name);
+    setSelFlags({isDefault: false, isPrivate: !!opts.isPrivate});
+    setLocNote(null);
+    history.replaceState(null, '', opts.isPrivate ? location.pathname : placeUrl(at, name));
   }, []);
+  const [isLocating, setLocating] = useState(false);
+  const locate = useCallback(() => {
+    if (!('geolocation' in navigator) || !window.isSecureContext) {
+      setLocNote('This browser cannot share a location here. Search for a place instead.');
+      return;
+    }
+    setLocating(true);
+    setLocNote('Finding your location…');
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        setLocating(false);
+        const at: LngLat = [p.coords.longitude, p.coords.latitude];
+        if (!inCalifornia(at[0], at[1])) {
+          setLocNote('Your location is outside California, which is all Airshed covers. Search for a California place instead.');
+          return;
+        }
+        pick(at, 'Your location', {isPrivate: true});
+        setFlight({at, zoom: 13, nonce: Date.now()});
+      },
+      (err) => {
+        setLocating(false);
+        setLocNote(
+          err.code === err.PERMISSION_DENIED
+            ? 'Location is blocked for this site. Allow it in your browser settings, or search for a place instead.'
+            : err.code === err.TIMEOUT
+              ? 'Finding your location took too long. Try again, or search for a place instead.'
+              : 'Your device could not find a location right now. Search for a place instead.',
+        );
+      },
+      {enableHighAccuracy: false, timeout: 12000, maximumAge: 300000},
+    );
+  }, [pick]);
   const pickSite = useCallback(
     (s: Site) => {
-      pick([s.lng, s.lat]);
+      pick([s.lng, s.lat], s.name);
       setFlight({at: [s.lng, s.lat], zoom: 11, nonce: Date.now()});
       window.scrollTo({top: 0, behavior: 'smooth'});
     },
@@ -252,10 +319,12 @@ export default function App() {
   };
   const share = async () => {
     try {
-      await navigator.clipboard.writeText(location.href);
+      if (!selected) return;
+      const url = placeUrl(selected, selName);
+      await navigator.clipboard.writeText(url);
       toast({body: 'Link copied. It opens on this exact spot.'});
     } catch {
-      toast({body: `Copy this link: ${location.href}`});
+      toast({body: `Copy this link: ${selected ? placeUrl(selected, selName) : location.href}`});
     }
   };
 
@@ -318,16 +387,19 @@ export default function App() {
                 selected={selected}
                 flight={flight}
                 onPick={(at) => pick(at)}
+                onMove={(c) => (center.current = c)}
                 pin={null}
               />
             </Guard>
 
             <section className="mapui" aria-label="Find a place and map layers">
               <Search
-                onPick={(p) => {
-                  pick(p.at);
-                  setFlight({at: p.at, zoom: 12, nonce: Date.now()});
+                bias={() => ({lng: center.current[0], lat: center.current[1], near: placeName(stat.towns, center.current) ?? 'Fresno'})}
+                onPick={(h) => {
+                  pick([h.lng, h.lat], h.name);
+                  setFlight({at: [h.lng, h.lat], zoom: h.zoom, nonce: Date.now()});
                 }}
+                onLocate={locate}
               />
               <Popover
                 presentation="adaptive"
@@ -351,6 +423,16 @@ export default function App() {
               </Popover>
             </section>
 
+            {(locNote || isLocating) && (
+              <p className="locnote" role="status">
+                {locNote}
+                {!isLocating && (
+                  <button type="button" aria-label="Dismiss" onClick={() => setLocNote(null)}>
+                    ×
+                  </button>
+                )}
+              </p>
+            )}
             {isReplay && hour != null && (
               <p className="replaybadge" role="status">
                 <strong>Replay</strong> map and selected reading show {fmt.dayHour(hour)}
@@ -414,7 +496,7 @@ export default function App() {
             hotspots={hotspots}
             onShow={(h) => {
               setLayers((l) => ({...l, cause: overlapCause, overlap: true}));
-              pick(h.at);
+              pick(h.at, h.town);
               setFlight({at: h.at, zoom: 12, nonce: Date.now()});
               window.scrollTo({top: 0, behavior: 'smooth'});
             }}
