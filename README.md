@@ -1,6 +1,8 @@
-# Fresno County air, live
+# Airshed
 
-A live map of the air across Fresno County, California. Click any spot, search an address or type coordinates to see:
+Live air quality for California, starting with Fresno County.
+
+A live map of the air across Fresno County. Click any spot, search an address or type coordinates to see:
 
 - the air quality there now, estimated from the nearest monitors;
 - the monitors themselves and what they measure;

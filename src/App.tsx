@@ -309,10 +309,10 @@ export default function App() {
           <HStack gap={3} vAlign="center" hAlign="between" wrap="wrap" paddingInline={4} paddingBlock={2}>
             <HStack gap={3} vAlign="center">
               <Heading level={1} className="wordmark">
-                Fresno County air
+                Airshed
               </Heading>
               <Text type="supporting" color="secondary">
-                {monitors.updatedAt ? `Live, checked ${fmt.clock(monitors.updatedAt)}` : 'Connecting'}
+                {monitors.updatedAt ? `Fresno County, live, checked ${fmt.clock(monitors.updatedAt)}` : 'Fresno County, connecting'}
               </Text>
             </HStack>
             <HStack gap={3} vAlign="center" className="top__tools">
