@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy · Airshed</title>
+    <meta name="description" content="What Airshed keeps, what it sends to the public data services it reads, and what it never collects." />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <style>
+      :root {
+        color-scheme: dark light;
+        --bg: #0f1622;
+        --text: #eef1f6;
+        --text2: #b4bdc9;
+        --link: #9fd8e6;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #fcfcfa;
+          --text: #161a22;
+          --text2: #4b5260;
+          --link: #1f4fbf;
+        }
+      }
+      html,
+      body {
+        margin: 0;
+        overflow-x: clip;
+        background: var(--bg);
+        color: var(--text);
+        font: 1.0625rem/1.6 ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+      }
+      main {
+        max-inline-size: 40rem;
+        margin: 0 auto;
+        padding: 3rem 1.25rem 5rem;
+      }
+      h1 {
+        font-size: 2.25rem;
+        line-height: 1.1;
+        letter-spacing: -0.03em;
+        margin: 0 0 0.5rem;
+      }
+      h2 {
+        font-size: 1.25rem;
+        margin: 2.25rem 0 0.5rem;
+      }
+      p,
+      li {
+        color: var(--text2);
+      }
+      a {
+        color: var(--link);
+        text-underline-offset: 0.2em;
+      }
+      a:focus-visible {
+        outline: 2px solid var(--link);
+        outline-offset: 3px;
+        border-radius: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p><a href="./">Back to the map</a></p>
+      <h1>Privacy</h1>
+      <p>Last updated December 18, 2026.</p>
+
+      <h2>What Airshed collects</h2>
+      <p>
+        Nothing about you. Airshed has no accounts, no forms, no cookies, no analytics and no advertising. It does not
+        store your searches or your location on any server.
+      </p>
+
+      <h2>What stays on your device</h2>
+      <ul>
+        <li>Your choice of design, pollutant and map layers, kept in your browser's local storage so they stick between visits. Clear your site data to remove them.</li>
+        <li>
+          Your location, if you press Use my location. Your browser asks first. The position is used to move the map and is never written into the page's
+          address, so it is not in links you share.
+        </li>
+      </ul>
+
+      <h2>What goes to the public services the map reads</h2>
+      <p>The map asks these services for data directly from your browser, so they see your IP address like any website you visit:</p>
+      <ul>
+        <li>EPA AirNow (ArcGIS) for monitor readings and official contours, the National Weather Service for alerts, and the National Interagency Fire Center for wildfires. These requests name an area, not you.</li>
+        <li>
+          Open-Meteo for weather and the air-quality model at the place you pick. A searched or shared place is sent as is; your own location is sent rounded
+          to about 1 km.
+        </li>
+        <li>OpenFreeMap for map tiles, and GitHub for the daily history and smoke files Airshed builds.</li>
+      </ul>
+      <p>
+        Place search goes through Airshed's own small server function, which passes your search text and the rough map area (rounded to about 1 km) to
+        Photon (OpenStreetMap) and the US Census geocoder, and keeps nothing.
+      </p>
+
+      <h2>Hosting</h2>
+      <p>
+        The site runs on Cloudflare Pages, which, like any host, may log requests (IP address, time, page) for security and reliability under
+        <a href="https://www.cloudflare.com/privacypolicy/" rel="noopener noreferrer">Cloudflare's privacy policy</a>.
+      </p>
+
+      <h2>Not a health advisory</h2>
+      <p>Airshed shows public data and labeled estimates. For decisions, follow your local air district and AirNow.</p>
+
+      <h2>Questions</h2>
+      <p>Open an issue on the project's <a href="https://github.com/Cardin-Ia/airshed/issues" rel="noopener noreferrer">GitHub page</a>.</p>
+    </main>
+  </body>
+</html>

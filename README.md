@@ -65,6 +65,13 @@ Static files: `node scripts/fetch-static.mjs` (Fresno city limits, statewide tow
 
 History and smoke are built every three hours by `.github/workflows/data.yml` (`scripts/build-data.mjs`) and published on the `data` branch, read from raw.githubusercontent.com.
 
+### Security, privacy and accessibility
+
+- **Headers** (`public/_headers`): a Content Security Policy that allows scripts only from the site itself and network requests only to the eight data and tile hosts listed, plus HSTS, nosniff, no framing, a strict referrer policy and a Permissions-Policy that allows geolocation for this site only. Checked against all three designs with no violations.
+- **Privacy** (`/privacy.html`): no accounts, cookies, analytics or forms. Preferences stay in local storage. "Use my location" never enters the URL and leaves the device only rounded to about 1 km. Search text goes through the site's own function, which keeps nothing.
+- **Supply chain**: `npm audit` clean; the data workflow pins its actions to commit SHAs; no keys in the repository or bundle (the optional AQS key lives in repository secrets).
+- **Accessibility**: one h1 and no skipped heading levels, labeled landmarks, named controls, no horizontal scroll at 320 px, 24 px minimum targets, text contrast at least 4.5:1 in all three designs (AQI numbers on the light designs use the text colour with a category underline), keyboard order header, search, card, time, then the map, and reduced-motion and small-screen versions of every animation.
+
 ## Run it
 
 ```sh

@@ -150,8 +150,12 @@ export default function App() {
   // satellite smoke loads only once its layer is on; daily history only once a card's details open
   const smoke = useLive((s) => (layers.smoke ? fetchSmoke(s) : Promise.resolve(null)), 30 * MIN, [layers.smoke]);
   const historyIndex = useLive((s) => (cardOpen ? fetchHistoryIndex(s) : Promise.resolve(null)), 3 * HOUR, [cardOpen]);
-  const selKey = selected ? `${selected[0].toFixed(4)},${selected[1].toFixed(4)}` : 'none';
-  const point = useLive((s) => fetchPoint(selected ?? FRESNO_CITY, s), 15 * MIN, [selKey]);
+  // a searched or shared place goes to the weather model as is; "my location" leaves the device only
+  // rounded to about 1 km, which is finer than the model's own grid, so nothing is lost
+  const pointAt: LngLat | null =
+    selected && selFlags.isPrivate ? [Math.round(selected[0] * 100) / 100, Math.round(selected[1] * 100) / 100] : selected;
+  const selKey = pointAt ? `${pointAt[0].toFixed(4)},${pointAt[1].toFixed(4)}` : 'none';
+  const point = useLive((s) => fetchPoint(pointAt ?? FRESNO_CITY, s), 15 * MIN, [selKey]);
   const anchor = (focus ?? FRESNO).anchor;
   const fresno = useLive((s) => fetchPoint(anchor, s), 20 * MIN, [anchor.join()]);
   // a pan can outrun a fetch: use detailed data only when it belongs to the region in view
@@ -424,33 +428,6 @@ export default function App() {
         <main id="map" className="mapband" aria-labelledby="page-h">
           <h1 id="page-h" className="visually-hidden">Airshed: live air quality across California, in detail for Fresno and Los Angeles</h1>
           <section className="stage" data-replay={isReplay || undefined}>
-            <Guard label="map">
-              <MapView
-                design={design}
-                stat={stat}
-                monitors={monitors.data}
-                hour={hour}
-                pollutant={pollutant}
-                contours={isReplay ? null : contours.data}
-                wind={wind.data}
-                fires={fires.data}
-                layers={layers}
-                tracts={tractsLive}
-                selected={selected}
-                flight={flight}
-                onPick={(at, siteId) => {
-                  const site = siteId ? monitors.data?.sites.find((x) => x.id === siteId) : undefined;
-                  pick(at, site?.name ?? null, {siteId: site?.id});
-                }}
-                smoke={layers.smoke ? smoke.data : null}
-                detail={detail}
-                onMove={(v) => {
-                  center.current = v.center;
-                  setView(v);
-                }}
-                pin={null}
-              />
-            </Guard>
 
             <section className="mapui" aria-label="Find a place and map layers">
               <Search
@@ -479,7 +456,10 @@ export default function App() {
                 onOpenChange={setLayersOpen}
                 width={340}
                 content={
-                  <section className="layerpop">
+                  <section className="layerpop" aria-labelledby="layers-h">
+                    <h2 id="layers-h" className="visually-hidden">
+                      Map layers
+                    </h2>
                     <VStack gap={5}>
                       <CountySummary label={focus?.name ?? 'California'} worst={summary.worst} counts={summary.counts} hour={isReplay ? hour : lastObserved} isLatest={!isReplay} onPickSite={pickSite} />
                       <LayerRail pollutant={pollutant} setPollutant={setPollutant} layers={layers} setLayers={setLayers} bothCount={tracts ? bothCount : null} smoke={smoke} sources={statuses} />
@@ -538,6 +518,34 @@ export default function App() {
             )}
 
             <TimeBar hours={hours} index={Math.max(0, index)} setIndex={setHourIdx} isPlaying={isPlaying} setPlaying={setPlaying} />
+            {/* last in the source so keyboard focus meets search, the card and time first; it still draws underneath */}
+            <Guard label="map">
+              <MapView
+                design={design}
+                stat={stat}
+                monitors={monitors.data}
+                hour={hour}
+                pollutant={pollutant}
+                contours={isReplay ? null : contours.data}
+                wind={wind.data}
+                fires={fires.data}
+                layers={layers}
+                tracts={tractsLive}
+                selected={selected}
+                flight={flight}
+                onPick={(at, siteId) => {
+                  const site = siteId ? monitors.data?.sites.find((x) => x.id === siteId) : undefined;
+                  pick(at, site?.name ?? null, {siteId: site?.id});
+                }}
+                smoke={layers.smoke ? smoke.data : null}
+                detail={detail}
+                onMove={(v) => {
+                  center.current = v.center;
+                  setView(v);
+                }}
+                pin={null}
+              />
+            </Guard>
           </section>
         </main>
 
@@ -599,7 +607,8 @@ export default function App() {
               Built from public data. Not an official health advisory: for decisions, follow {(focus ?? FRESNO).district.name} and AirNow.
             </Text>
             <Text type="supporting" color="secondary">
-              Map data OpenStreetMap contributors, OpenFreeMap, OpenMapTiles. Terrain: Mapzen, AWS Open Data.
+              Map data OpenStreetMap contributors, OpenFreeMap, OpenMapTiles. Terrain: Mapzen, AWS Open Data.{' '}
+              <a href="privacy.html">Privacy</a>
             </Text>
           </HStack>
         </footer>

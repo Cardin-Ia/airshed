@@ -74,6 +74,7 @@ button {
 /* ---- the map ------------------------------------------------------------ */
 .map {
   position: absolute;
+  z-index: 0; /* last in the source for keyboard order, first in paint order */
   inset: 0;
   margin: 0;
 }
@@ -2101,4 +2102,25 @@ html {
   translate: 0 0;
   font-weight: 600;
   color: var(--color-text-accent, var(--color-accent));
+}
+
+/* ---- accessibility pass ------------------------------------------------------------------ */
+/* AQI numbers in their category colour read on the dark theme; on the light ones yellow and
+   orange fall far below 4.5:1, so the number takes the text colour and the category moves to a
+   thick underline in its colour. */
+.board__v,
+.fc__peak {
+  color: var(--cat, var(--color-text-primary));
+}
+:root[data-design='paper'] :is(.board__v, .fc__peak),
+:root[data-design='relief'] :is(.board__v, .fc__peak) {
+  color: var(--color-text-primary);
+  text-decoration: underline 0.14em var(--cat, transparent);
+  text-underline-offset: 0.18em;
+  text-decoration-skip-ink: none;
+}
+/* header links: at least 24 px tall to tap (WCAG 2.2 target size) */
+.nav__links a {
+  display: inline-block;
+  padding-block: 0.3125rem;
 }

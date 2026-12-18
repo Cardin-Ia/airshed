@@ -273,7 +273,7 @@ export function AlertChip({alerts, where}: {alerts: Alert[]; where: string}) {
         <section className="alertfull">
           {alerts.map((x) => (
             <article key={x.id}>
-              <Heading level={3}>{x.event}</Heading>
+              <Heading level={2}>{x.event}</Heading>
               <Text type="supporting" color="secondary" display="block">
                 Severity: {x.severity}. Urgency: {x.urgency}.
                 {x.effective ? ` From ${fmt.dayHour(Date.parse(x.effective))}` : ''}

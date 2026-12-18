@@ -115,7 +115,7 @@ export function MonitorsBand({monitors, inArea, areaName, onPick}: {monitors: Mo
                   />
                   {r.peak != null && <span className="board__peak" style={{insetInlineStart: `${(r.peak / max) * 100}%`}} />}
                 </span>
-                <span className="board__v" style={c ? {color: c.color} : undefined}>
+                <span className="board__v" style={c ? ({'--cat': c.color} as React.CSSProperties) : undefined}>
                   {r.now == null || r.isStale ? '–' : Math.round(r.now)}
                 </span>
                 <span className="board__spark">
@@ -510,7 +510,7 @@ export function ForecastBand({fresno, measured, placeName}: {fresno: Live<PointD
               viewport={{once: true}}
               transition={{duration: 0.6, ease: EASE, delay: i * 0.08}}>
               <span className="fc__day">{d.label}</span>
-              <span className="fc__peak" style={c ? {color: c.color} : undefined}>
+              <span className="fc__peak" style={c ? ({'--cat': c.color} as React.CSSProperties) : undefined}>
                 {peak == null ? '–' : Math.round(peak)}
               </span>
               <span className="fc__cat">
