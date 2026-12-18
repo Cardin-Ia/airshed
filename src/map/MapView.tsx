@@ -1,0 +1,438 @@
+import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
+import {createPortal} from 'react-dom';
+import * as maplibregl from 'maplibre-gl';
+import type {ExpressionSpecification, GeoJSONSource, ImageSource, StyleSpecification} from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import {animate} from 'animejs';
+import {CATEGORIES, aqiStepExpression, type Pollutant} from '../lib/aqi';
+import {COUNTY_BBOX, type LngLat} from '../lib/geo';
+import {readingAt, readingValue, type Monitors, type WindGrid} from '../lib/sources';
+import type {CauseId, Static} from '../lib/causes';
+import {MAP_LOOK, type DesignId} from '../themes';
+import {paintSurface, cssToRgb, SURFACE_CORNERS} from './surface';
+import {WindField} from './wind';
+import {BIVARIATE} from './bivariate';
+
+export type LayerState = {
+  surface: boolean;
+  surfaceOpacity: number;
+  contours: boolean;
+  monitors: boolean;
+  wind: boolean;
+  fires: boolean;
+  cause: CauseId | null;
+  causeOpacity: number;
+  overlap: boolean;
+};
+
+type Props = {
+  design: DesignId;
+  stat: Static;
+  monitors: Monitors | null;
+  hour: number | null;
+  pollutant: Pollutant;
+  contours: GeoJSON.FeatureCollection | null;
+  wind: WindGrid | null;
+  fires: GeoJSON.FeatureCollection | null;
+  layers: LayerState;
+  tracts: GeoJSON.FeatureCollection | null; // with live `air` and `biv` properties
+  selected: LngLat | null;
+  flight: {at: LngLat; zoom: number; nonce: number} | null;
+  pin: ReactNode;
+  onPick: (at: LngLat, siteId?: string) => void;
+};
+
+// MapLibre finds its worker next to its own module, which bundlers move; point it there directly.
+maplibregl.setWorkerUrl(workerUrl);
+
+const EMPTY: GeoJSON.FeatureCollection ={type: 'FeatureCollection', features: []};
+const BLANK = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+const prefersStill = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const FONT = ['Noto Sans Bold'];
+
+function countyLine(county: GeoJSON.Feature | null): GeoJSON.FeatureCollection {
+  if (!county) return EMPTY;
+  const g = county.geometry;
+  const rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map((p) => p[0]) : [];
+  return {
+    type: 'FeatureCollection',
+    features: rings.map((r) => ({type: 'Feature', properties: {}, geometry: {type: 'LineString', coordinates: r}})),
+  };
+}
+/** The world with the county cut out, to dim everything outside it. */
+function outside(county: GeoJSON.Feature | null): GeoJSON.FeatureCollection {
+  if (!county) return EMPTY;
+  const g = county.geometry;
+  const holes = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map((p) => p[0]) : [];
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: {},
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [
+              [-179, -85],
+              [179, -85],
+              [179, 85],
+              [-179, 85],
+              [-179, -85],
+            ],
+            ...holes.map((h) => [...h].reverse()),
+          ],
+        },
+      },
+    ],
+  };
+}
+
+export function MapView(p: Props) {
+  const box = useRef<HTMLElement>(null);
+  const windCanvas = useRef<HTMLCanvasElement>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const windRef = useRef<WindField | null>(null);
+  const markerRef = useRef<maplibregl.Marker | null>(null);
+  const drawn = useRef(false);
+  const [ready, setReady] = useState(0);
+  const latest = useRef(p);
+  latest.current = p;
+  const pinEl = useMemo(() => {
+    const el = document.createElement('span');
+    el.className = 'pin';
+    return el;
+  }, []);
+
+  // ---- create the map once ------------------------------------------------
+  useEffect(() => {
+    const look = MAP_LOOK[latest.current.design];
+    const map = new maplibregl.Map({
+      container: box.current!,
+      style: look.style,
+      center: [-119.9, 36.95],
+      zoom: 6.1,
+      pitch: 0,
+      maxPitch: 75,
+      maxBounds: [
+        [-124.5, 33.8],
+        [-115, 39.8],
+      ],
+      attributionControl: {compact: true},
+      cooperativeGestures: false,
+    });
+    map.addControl(new maplibregl.NavigationControl({visualizePitch: true}), 'top-right');
+    map.addControl(new maplibregl.ScaleControl({unit: 'imperial'}), 'bottom-right');
+    map.on('style.load', () => {
+      decorate(map, latest.current.design);
+      setReady((n) => n + 1);
+    });
+    map.on('click', (e) => {
+      const hit = map.queryRenderedFeatures(e.point, {layers: ['monitors']})[0];
+      if (hit) {
+        const [lng, lat] = (hit.geometry as GeoJSON.Point).coordinates;
+        latest.current.onPick([lng, lat], String(hit.properties.id));
+      } else latest.current.onPick([e.lngLat.lng, e.lngLat.lat]);
+    });
+    map.on('mouseenter', 'monitors', () => (map.getCanvas().style.cursor = 'pointer'));
+    map.on('mouseleave', 'monitors', () => (map.getCanvas().style.cursor = ''));
+    mapRef.current = map;
+    windRef.current = new WindField(windCanvas.current!, map, prefersStill());
+    return () => {
+      windRef.current?.stop();
+      map.remove();
+    };
+  }, []);
+
+  // ---- design: swap basemap, re-add our layers on style.load --------------
+  const firstDesign = useRef(p.design);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || p.design === firstDesign.current) return;
+    firstDesign.current = p.design;
+    setReady(0);
+    map.setStyle(MAP_LOOK[p.design].style, {diff: false});
+    const look = MAP_LOOK[p.design];
+    map.easeTo({pitch: look.pitch, bearing: look.terrain ? -14 : 0, duration: prefersStill() ? 0 : 1400});
+  }, [p.design]);
+
+  // ---- static shapes, and the opening flight once the county arrives ------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready || !p.stat.county) return;
+    (map.getSource('county-line') as GeoJSONSource | undefined)?.setData(countyLine(p.stat.county));
+    (map.getSource('outside') as GeoJSONSource | undefined)?.setData(outside(p.stat.county));
+    if (p.stat.city) (map.getSource('city') as GeoJSONSource | undefined)?.setData(p.stat.city);
+    const ink = cssToRgb(MAP_LOOK[p.design].line);
+    const setProgress = (raw: number) => {
+      if (!map.getLayer('county-line')) return;
+      // stops must rise strictly, so the finished line is a plain gradient
+      const t = Math.min(0.9997, Math.max(0.0001, raw));
+      map.setPaintProperty(
+        'county-line',
+        'line-gradient',
+        raw >= 0.9997
+          ? ['interpolate', ['linear'], ['line-progress'], 0, ink, 1, ink]
+          : ['interpolate', ['linear'], ['line-progress'], 0, ink, t, ink, t + 0.0001, 'rgba(0,0,0,0)', 1, 'rgba(0,0,0,0)'],
+      );
+    };
+    if (drawn.current) {
+      setProgress(1);
+      return;
+    }
+    drawn.current = true;
+    const look = MAP_LOOK[p.design];
+    const cam = map.cameraForBounds(
+      [
+        [COUNTY_BBOX.west, COUNTY_BBOX.south],
+        [COUNTY_BBOX.east, COUNTY_BBOX.north],
+      ],
+      {padding: 40},
+    );
+    if (prefersStill()) {
+      setProgress(1);
+      map.jumpTo({...cam, pitch: look.pitch, bearing: look.terrain ? -14 : 0});
+      return;
+    }
+    const s = {t: 0};
+    setProgress(0);
+    animate(s, {t: 1, duration: 2600, ease: 'inOutQuad', onUpdate: () => setProgress(s.t)});
+    map.flyTo({...cam, pitch: look.pitch, bearing: look.terrain ? -14 : 0, duration: 3200, curve: 1.2, essential: false});
+  }, [ready, p.stat.county, p.stat.city, p.design]);
+
+  // ---- monitors -----------------------------------------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready || !p.monitors || p.hour == null) return;
+    const fc: GeoJSON.FeatureCollection = {
+      type: 'FeatureCollection',
+      features: p.monitors.sites.map((s) => {
+        const v = readingValue(readingAt(s, p.hour!), p.pollutant);
+        return {
+          type: 'Feature',
+          properties: {id: s.id, name: s.name, aqi: v == null ? -1 : Math.round(v), label: v == null ? '' : String(Math.round(v))},
+          geometry: {type: 'Point', coordinates: [s.lng, s.lat]},
+        };
+      }),
+    };
+    (map.getSource('monitors') as GeoJSONSource | undefined)?.setData(fc);
+  }, [ready, p.monitors, p.hour, p.pollutant]);
+
+  // ---- estimated surface between monitors ----------------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    const src = map.getSource('surface') as ImageSource | undefined;
+    if (!src) return;
+    if (!p.monitors || p.hour == null || !p.layers.surface || p.layers.overlap) {
+      src.updateImage({url: BLANK, coordinates: SURFACE_CORNERS});
+      return;
+    }
+    const samples = p.monitors.sites.flatMap((s) => {
+      const v = readingValue(readingAt(s, p.hour!), p.pollutant);
+      return v == null ? [] : [{lng: s.lng, lat: s.lat, v}];
+    });
+    src.updateImage({url: paintSurface(samples, p.stat.county?.geometry ?? null), coordinates: SURFACE_CORNERS});
+  }, [ready, p.monitors, p.hour, p.pollutant, p.layers.surface, p.layers.overlap, p.stat.county]);
+
+  // ---- official contours, tracts, fires -----------------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    (map.getSource('contours') as GeoJSONSource | undefined)?.setData(p.contours ?? EMPTY);
+  }, [ready, p.contours]);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    (map.getSource('tracts') as GeoJSONSource | undefined)?.setData(p.tracts ?? EMPTY);
+  }, [ready, p.tracts]);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    (map.getSource('fires') as GeoJSONSource | undefined)?.setData(p.fires ?? EMPTY);
+  }, [ready, p.fires]);
+
+  // ---- visibility and paint that follow the layer controls -----------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready || !map.getLayer('surface')) return;
+    const L = p.layers;
+    const vis = (id: string, on: boolean) => map.getLayer(id) && map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+    vis('surface', L.surface && !L.overlap);
+    map.setPaintProperty('surface', 'raster-opacity', L.surfaceOpacity);
+    vis('contours-fill', L.contours && !L.overlap);
+    vis('contours-line', L.contours && !L.overlap);
+    for (const id of ['monitors', 'monitors-label']) vis(id, L.monitors);
+    vis('fires', L.fires);
+    vis('fires-label', L.fires);
+    const ink = cssToRgb(MAP_LOOK[p.design].ink);
+    if (L.overlap && L.cause) {
+      vis('tracts-fill', true);
+      vis('tracts-line', true);
+      map.setPaintProperty('tracts-fill', 'fill-color', ['match', ['get', 'biv'], ...BIVARIATE.flatMap((b) => [b.key, b.color]), 'rgba(0,0,0,0)'] as unknown as ExpressionSpecification);
+      map.setPaintProperty('tracts-fill', 'fill-opacity', 0.82);
+    } else if (L.cause) {
+      vis('tracts-fill', true);
+      vis('tracts-line', true);
+      map.setPaintProperty('tracts-fill', 'fill-color', ink);
+      map.setPaintProperty('tracts-fill', 'fill-opacity', [
+        '*',
+        L.causeOpacity,
+        ['/', ['coalesce', ['get', L.cause], 0], 100],
+      ]);
+    } else {
+      vis('tracts-fill', false);
+      vis('tracts-line', false);
+    }
+  }, [ready, p.layers, p.design]);
+
+  // ---- wind -----------------------------------------------------------------
+  useEffect(() => {
+    const w = windRef.current;
+    if (!w) return;
+    w.setGrid(p.wind);
+    w.setColor(cssToRgb(MAP_LOOK[p.design].ink, p.design === 'inversion' ? 0.55 : 0.5));
+    if (p.layers.wind) w.start();
+    else w.stop();
+  }, [p.wind, p.layers.wind, p.design, ready]);
+
+  // ---- the pin and its card --------------------------------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!p.selected) {
+      markerRef.current?.remove();
+      markerRef.current = null;
+      return;
+    }
+    if (!markerRef.current) markerRef.current = new maplibregl.Marker({element: pinEl, anchor: 'top', offset: [0, -9]});
+    markerRef.current.setLngLat(p.selected).addTo(map);
+    // a pin low on the map would hang its card behind the time bar: lift the map just enough
+    const pt = map.project(p.selected);
+    const room = map.getContainer().clientHeight - 300;
+    if (pt.y > room) map.panBy([0, pt.y - room], {duration: prefersStill() ? 0 : 500});
+  }, [p.selected, pinEl]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !p.flight) return;
+    map.flyTo({center: p.flight.at, zoom: p.flight.zoom, duration: prefersStill() ? 0 : 1800, essential: false});
+  }, [p.flight]);
+
+  return (
+    <figure className="map" aria-label="Map of air quality across Fresno County">
+      <section ref={box} className="map__gl" />
+      <canvas ref={windCanvas} className="map__wind" aria-hidden="true" />
+      {createPortal(p.pin, pinEl)}
+    </figure>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Basemap styling and our layer stack. Runs on every style load.
+
+function decorate(map: maplibregl.Map, design: DesignId) {
+  const look = MAP_LOOK[design];
+  const land = cssToRgb(look.land);
+  const water = cssToRgb(look.water);
+  const ink = cssToRgb(look.ink);
+  const halo = cssToRgb(look.halo);
+  const style = map.getStyle() as StyleSpecification;
+  let firstSymbol: string | undefined;
+  for (const layer of style.layers) {
+    const id = layer.id;
+    if (layer.type === 'background') map.setPaintProperty(id, 'background-color', land);
+    if (layer.type === 'fill' && /water|ocean|lake/.test(id)) map.setPaintProperty(id, 'fill-color', water);
+    if (layer.type === 'symbol') {
+      firstSymbol ??= id;
+      if (/poi|housenumber|aeroway|transit/.test(id)) map.setLayoutProperty(id, 'visibility', 'none');
+      else if (map.getPaintProperty(id, 'text-color') !== undefined || layer.layout?.['text-field']) {
+        map.setPaintProperty(id, 'text-color', cssToRgb(look.ink, 0.72));
+        map.setPaintProperty(id, 'text-halo-color', halo);
+        map.setPaintProperty(id, 'text-halo-width', 1.2);
+      }
+    }
+  }
+
+  // terrain for Relief: the shape of the bowl is the point of that design
+  if (look.terrain) {
+    const dem = {
+      type: 'raster-dem' as const,
+      tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+      encoding: 'terrarium' as const,
+      tileSize: 256,
+      maxzoom: 12,
+      attribution: 'Terrain: Mapzen, AWS Open Data',
+    };
+    map.addSource('dem', dem);
+    map.addSource('dem-shade', dem);
+    map.addLayer(
+      {
+        id: 'hillshade',
+        type: 'hillshade',
+        source: 'dem-shade',
+        paint: {
+          'hillshade-shadow-color': cssToRgb('oklch(40% 0.03 60)'),
+          'hillshade-highlight-color': cssToRgb('oklch(99% 0.01 80)'),
+          'hillshade-accent-color': cssToRgb('oklch(55% 0.03 60)'),
+          'hillshade-exaggeration': 0.55,
+        },
+      },
+      firstSymbol,
+    );
+    map.setTerrain({source: 'dem', exaggeration: 1.7});
+    map.setSky({
+      'sky-color': cssToRgb('oklch(86% 0.03 230)'),
+      'horizon-color': cssToRgb('oklch(93% 0.02 78)'),
+      'fog-color': land,
+      'sky-horizon-blend': 0.6,
+      'horizon-fog-blend': 0.5,
+      'fog-ground-blend': 0.4,
+    });
+  } else {
+    map.setTerrain(null);
+  }
+
+  map.addSource('outside', {type: 'geojson', data: EMPTY});
+  map.addSource('county-line', {type: 'geojson', data: EMPTY, lineMetrics: true});
+  map.addSource('city', {type: 'geojson', data: EMPTY});
+  map.addSource('tracts', {type: 'geojson', data: EMPTY});
+  map.addSource('contours', {type: 'geojson', data: EMPTY});
+  map.addSource('surface', {type: 'image', url: BLANK, coordinates: SURFACE_CORNERS});
+  map.addSource('monitors', {type: 'geojson', data: EMPTY});
+  map.addSource('fires', {type: 'geojson', data: EMPTY});
+
+  const below = firstSymbol;
+  map.addLayer({id: 'contours-fill', type: 'fill', source: 'contours', paint: {
+    'fill-color': ['match', ['get', 'gridcode'], 1, CATEGORIES[0].color, 2, CATEGORIES[1].color, 3, CATEGORIES[2].color, 4, CATEGORIES[3].color, 5, CATEGORIES[4].color, 6, CATEGORIES[5].color, 'rgba(0,0,0,0)'],
+    'fill-opacity': 0.3,
+  }}, below);
+  map.addLayer({id: 'contours-line', type: 'line', source: 'contours', paint: {
+    'line-color': ink, 'line-opacity': 0.35, 'line-width': 0.8, 'line-dasharray': [2, 2],
+  }}, below);
+  map.addLayer({id: 'surface', type: 'raster', source: 'surface', paint: {'raster-opacity': 0.55, 'raster-fade-duration': 300, 'raster-resampling': 'linear'}}, below);
+  map.addLayer({id: 'tracts-fill', type: 'fill', source: 'tracts', layout: {visibility: 'none'}, paint: {'fill-color': ink, 'fill-opacity': 0, 'fill-opacity-transition': {duration: 500}}}, below);
+  map.addLayer({id: 'tracts-line', type: 'line', source: 'tracts', layout: {visibility: 'none'}, paint: {'line-color': ink, 'line-opacity': 0.18, 'line-width': 0.5}}, below);
+  map.addLayer({id: 'outside', type: 'fill', source: 'outside', paint: {'fill-color': land, 'fill-opacity': 0.5}}, below);
+  map.addLayer({id: 'city', type: 'line', source: 'city', paint: {'line-color': ink, 'line-opacity': 0.55, 'line-width': 1, 'line-dasharray': [3, 2]}}, below);
+  map.addLayer({id: 'county-line', type: 'line', source: 'county-line', layout: {'line-join': 'round', 'line-cap': 'round'}, paint: {'line-width': 2, 'line-gradient': ['interpolate', ['linear'], ['line-progress'], 0, ink, 1, ink]}}, below);
+
+  map.addLayer({id: 'fires', type: 'circle', source: 'fires', paint: {
+    'circle-radius': 7, 'circle-color': ink, 'circle-stroke-color': halo, 'circle-stroke-width': 2,
+  }});
+  map.addLayer({id: 'fires-label', type: 'symbol', source: 'fires', layout: {
+    'text-field': ['concat', ['get', 'IncidentName'], ' fire'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, 1.3], 'text-anchor': 'top',
+  }, paint: {'text-color': ink, 'text-halo-color': halo, 'text-halo-width': 1.5}});
+  map.addLayer({id: 'monitors', type: 'circle', source: 'monitors', paint: {
+    'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 6, 9, 11, 13, 15],
+    'circle-color': ['case', ['<', ['get', 'aqi'], 0], cssToRgb(look.ink, 0.25), aqiStepExpression(['get', 'aqi'])],
+    'circle-stroke-color': halo,
+    'circle-stroke-width': 1.5,
+    'circle-color-transition': {duration: 400},
+    'circle-radius-transition': {duration: 400},
+  }});
+  map.addLayer({id: 'monitors-label', type: 'symbol', source: 'monitors', minzoom: 7.4, layout: {
+    'text-field': ['get', 'label'], 'text-font': FONT, 'text-size': ['interpolate', ['linear'], ['zoom'], 7.4, 9, 12, 12], 'text-allow-overlap': true,
+  }, paint: {'text-color': ['case', ['>', ['get', 'aqi'], 150], 'rgb(255,255,255)', 'rgb(20,20,20)']}});
+}
