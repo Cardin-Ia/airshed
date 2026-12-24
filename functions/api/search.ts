@@ -7,12 +7,15 @@
 // Abuse protection, so nobody can spend the geocoder key's quota by scripting this endpoint:
 // - requests that a browser marks as coming from another website are refused;
 // - each visitor gets LIMIT requests a minute. Search-as-you-type waits 250 ms between requests, so a
-//   person searching stays far below it. Visitors are counted by a hash of their IP address, kept in
-//   memory for one minute and never stored. The count is per server instance, so it is a best-effort
-//   cap: set a usage limit on the ArcGIS key itself as well.
+//   person searching stays far below it. Visitors are counted by a hash of their IP address, never
+//   stored. With a Cloudflare Rate Limiting binding named RATE_LIMITER the count is shared across
+//   Cloudflare's servers in each location. Without one, each server instance counts on its own in
+//   memory, which stops a single fast loop but not traffic spread over many instances: the real cap
+//   on spending is a usage or billing limit on the ArcGIS key itself.
 import {handleSearch, type SearchEnv} from '../../src/lib/searchCore.ts';
 
-type Ctx = {request: Request; env: SearchEnv};
+type Limiter = {limit(o: {key: string}): Promise<{success: boolean}>};
+type Ctx = {request: Request; env: SearchEnv & {RATE_LIMITER?: Limiter}};
 
 const LIMIT = 60;
 const WINDOW_MS = 60_000;
@@ -43,6 +46,8 @@ const refuse = (status: number, body: unknown, extra: Record<string, string> = {
 export const onRequestGet = async ({request, env}: Ctx): Promise<Response> => {
   // Browsers say where a request comes from. Only this site's own pages may use the geocoder.
   if (request.headers.get('Sec-Fetch-Site') === 'cross-site') return refuse(403, {status: 'forbidden'});
-  if (!allow(await visitor(request))) return refuse(429, {status: 'unavailable', results: [], outside: []}, {'Retry-After': '60'});
+  const id = await visitor(request);
+  const shared = env.RATE_LIMITER ? await env.RATE_LIMITER.limit({key: id}).then((r) => r.success, () => null) : null;
+  if (shared === false || (shared === null && !allow(id))) return refuse(429, {status: 'unavailable', results: [], outside: []}, {'Retry-After': '60'});
   return handleSearch(new URL(request.url), fetch, env);
 };
